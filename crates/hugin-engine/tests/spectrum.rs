@@ -24,7 +24,7 @@ struct TestEngine {
 fn start_engine() -> TestEngine {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("hugind.sock");
-    let engine = Engine::start(vec![Box::new(SimDriver)]);
+    let engine = Engine::start(vec![Box::new(SimDriver)], hugin_plugins::registry());
     let listener = bind_unix(&path).unwrap();
     tokio::spawn(serve_unix(listener, engine.handle()));
     TestEngine {
@@ -269,8 +269,10 @@ async fn spectrum_shows_the_simulated_band() {
         (-64.0..=-61.0).contains(&carrier),
         "carrier at {carrier} dBFS"
     );
+    // Morse elements are shorter than the third of a second each FFT spans,
+    // so the keyed signal reads lower than its -40 dBFS key-down level.
     let cw = levels[bin(7_030_000.0)].unwrap();
-    assert!((-44.0..=-41.0).contains(&cw), "CW at {cw} dBFS");
+    assert!((-52.0..=-41.0).contains(&cw), "CW at {cw} dBFS");
 
     // Between the signals there is only the noise floor.
     let quiet = levels[bin(7_250_000.0)].unwrap();
@@ -452,7 +454,96 @@ async fn a_bounded_source_ends_the_stream() {
             _ => {}
         }
     }
-    // Nothing is dropped from a lossless source: 384000 samples at 20 rows
-    // per second make 10 rows, of which the first needs a full FFT window.
-    assert!((9..=10).contains(&frames), "{frames} frames");
+    // Rows are counted out in samples, not time: the first is complete after
+    // one FFT length (262144 samples), then one follows every 38400 samples.
+    // 384000 samples hold exactly four.
+    assert_eq!(frames, 4);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn min_and_max_bracket_what_is_in_a_column() {
+    let engine = start_engine();
+    let (mut client, welcome) = Client::connect(&engine.endpoint, "viewer").await.unwrap();
+    assert_eq!(welcome.snapshot.spectrum.fft_size, 262_144);
+    open_and_start(&mut client, "sim").await;
+
+    // 1 kHz columns: about 340 FFT bins each.
+    let (f_lo, f_hi) = (7_150_000.0, 7_250_000.0);
+    let spec = StreamSpec::Spectrum {
+        source: SpectrumSource::Wideband,
+        f_lo,
+        f_hi,
+        bins: 100,
+        max_fps: 20,
+        traces: Traces {
+            max: true,
+            avg: true,
+            min: true,
+        },
+    };
+    client
+        .send(&ClientMsg::Subscribe { sub: 3, spec })
+        .await
+        .unwrap();
+    let (_, frame) = next_frame(&mut client, 3).await;
+    let trace = |index: usize| -> Vec<f32> {
+        frame
+            .trace(index)
+            .iter()
+            .map(|&v| SpectrumFrame::dequantize(v).unwrap())
+            .collect()
+    };
+    let (max, avg, min) = (trace(0), trace(1), trace(2));
+
+    for column in 0..100 {
+        assert!(
+            min[column] <= avg[column] && avg[column] <= max[column],
+            "column {column}"
+        );
+    }
+    // The column holding the AM carrier: its peak is the carrier, its
+    // minimum the noise between the carrier and its sidebands.
+    assert!((-39.0..=-35.5).contains(&max[50]), "max {}", max[50]);
+    assert!(min[50] < -120.0, "min {}", min[50]);
+    // A column of noise only: the 340 bins spread over tens of dB.
+    assert!(
+        max[25] < -130.0 && max[25] - min[25] > 10.0,
+        "noise from {} to {}",
+        min[25],
+        max[25]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn fft_size_and_row_rate_can_be_changed_while_streaming() {
+    let engine = start_engine();
+    let (mut client, welcome) = Client::connect(&engine.endpoint, "viewer").await.unwrap();
+    open_and_start(&mut client, "sim").await;
+    subscribe(&mut client, 1, CENTER - 5_000.0, CENTER + 5_000.0, 100)
+        .await
+        .unwrap();
+    assert_eq!(next_frame(&mut client, 1).await.1.dur_us, 50_000);
+
+    // A short FFT at 50 rows per second: rows are 15360 samples, 20 ms,
+    // apart. The subscription takes at most 20 frames per second, so each
+    // frame merges three rows.
+    let config = hugin_proto::SpectrumConfig {
+        fft_size: 4096,
+        rows_per_s: 50.0,
+        ..welcome.snapshot.spectrum
+    };
+    command(&mut client, Command::SetSpectrum(config))
+        .await
+        .unwrap();
+    let mut seen = Vec::new();
+    let first = loop {
+        let (header, frame) = next_frame(&mut client, 1).await;
+        if frame.dur_us == 60_000 {
+            break header;
+        }
+        seen.push(frame.dur_us);
+        assert!(seen.len() < 50, "no 60 ms frames; saw {seen:?}");
+    };
+    let (second, _) = next_frame(&mut client, 1).await;
+    assert_eq!(second.t.as_micros() - first.t.as_micros(), 60_000);
 }

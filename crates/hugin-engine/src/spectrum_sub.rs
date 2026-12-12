@@ -52,7 +52,14 @@ impl SpectrumSub {
             return Err("at least one trace must be selected".into());
         }
         let sub = SpectrumSub {
-            viewport: Viewport::new(f_lo, f_hi, bins as usize),
+            viewport: Viewport::with_traces(
+                f_lo,
+                f_hi,
+                bins as usize,
+                traces.max,
+                traces.avg,
+                traces.min,
+            ),
             traces,
             // A little under the nominal interval, so that rows arriving at
             // exactly the requested rate are each sent.
@@ -67,7 +74,8 @@ impl SpectrumSub {
     /// Accumulates a row. Returns a frame to send once enough signal time
     /// has been gathered for the subscription's frame rate.
     pub(crate) fn on_row(&mut self, sub: u32, row: &SpectrumRow) -> Option<Frame> {
-        self.viewport.add(row.center_hz, row.sample_rate, &row.db);
+        self.viewport
+            .add(row.center_hz, row.sample_rate, &row.power);
         self.t_start.get_or_insert(row.t);
         self.accumulated_us += row.dur_us as u64;
         self.discontinuity |= row.discontinuity;
@@ -78,23 +86,13 @@ impl SpectrumSub {
         let bins = self.viewport.bins();
         let mut data = Vec::with_capacity(bins * self.traces.count());
         if self.traces.max {
-            data.extend(
-                self.viewport
-                    .max()
-                    .iter()
-                    .map(|&db| SpectrumFrame::quantize(db)),
-            );
+            data.extend(self.viewport.max_db().map(SpectrumFrame::quantize));
         }
         if self.traces.avg {
-            data.extend(self.viewport.avg().map(SpectrumFrame::quantize));
+            data.extend(self.viewport.avg_db().map(SpectrumFrame::quantize));
         }
         if self.traces.min {
-            data.extend(
-                self.viewport
-                    .min()
-                    .iter()
-                    .map(|&db| SpectrumFrame::quantize(db)),
-            );
+            data.extend(self.viewport.min_db().map(SpectrumFrame::quantize));
         }
         let payload = SpectrumFrame {
             f_lo: self.viewport.f_lo(),

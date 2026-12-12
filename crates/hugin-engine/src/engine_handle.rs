@@ -1,9 +1,10 @@
 use crate::controller_msg::ControllerMsg;
-use crate::{EngineGone, Joined};
+use crate::{AudioPacket, EngineGone, Joined};
 use crossbeam_channel::Sender;
 use hugin_proto::{ClientMsg, Command, ServerMsg};
-use hugin_types::ClientId;
-use tokio::sync::{mpsc, oneshot};
+use hugin_types::{ChannelId, ClientId};
+use std::sync::Arc;
+use tokio::sync::{broadcast, mpsc, oneshot};
 
 /// A cheap, cloneable way for connections to reach the controller thread.
 #[derive(Debug, Clone)]
@@ -52,6 +53,19 @@ impl EngineHandle {
             .send(ControllerMsg::Local { cmd, reply })
             .map_err(|_| EngineGone)?;
         result.await.map_err(|_| EngineGone)
+    }
+
+    /// A channel's audio as 20 ms packets, or `None` if there is no such
+    /// channel. The receiver ends when the channel is removed.
+    pub async fn audio(
+        &self,
+        channel: ChannelId,
+    ) -> Result<Option<broadcast::Receiver<Arc<AudioPacket>>>, EngineGone> {
+        let (reply, receiver) = oneshot::channel();
+        self.tx
+            .send(ControllerMsg::Audio { channel, reply })
+            .map_err(|_| EngineGone)?;
+        receiver.await.map_err(|_| EngineGone)
     }
 
     pub(crate) fn shutdown(&self) {

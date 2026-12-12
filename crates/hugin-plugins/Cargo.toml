@@ -1,0 +1,9 @@
+[package]
+name = "hugin-plugins"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+hugin-demod.workspace = true
+hugin-plugin-api.workspace = true

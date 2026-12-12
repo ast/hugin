@@ -22,7 +22,7 @@ struct Args {
     listen: Vec<Endpoint>,
 
     /// Receiver to open and start at launch: DRIVER or
-    /// DRIVER,KEY=VALUE,... (for example "sim" or "sim,rate=192000").
+    /// DRIVER,KEY=VALUE,... (for example "sim", "sim,rate=192000" or "airspyhf").
     /// Without it the engine waits for a client to open a device.
     #[arg(long, value_name = "DEVICE")]
     device: Option<DeviceArgs>,
@@ -30,7 +30,10 @@ struct Args {
 
 /// The receiver backends built into this daemon.
 fn drivers() -> Vec<Box<dyn Driver>> {
-    vec![Box::new(SimDriver)]
+    let mut drivers: Vec<Box<dyn Driver>> = vec![Box::new(SimDriver)];
+    #[cfg(feature = "airspyhf")]
+    drivers.push(Box::new(hugin_dev_airspyhf::AirspyHfDriver));
+    drivers
 }
 
 fn main() -> Result<()> {
@@ -56,7 +59,7 @@ async fn run(args: Args) -> Result<()> {
         args.listen
     };
 
-    let engine = Engine::start(drivers());
+    let engine = Engine::start(drivers(), hugin_plugins::registry());
     let mut socket_files: Vec<PathBuf> = Vec::new();
     for endpoint in &endpoints {
         match endpoint {

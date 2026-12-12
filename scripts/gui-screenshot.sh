@@ -1,11 +1,13 @@
 #!/bin/sh
-# Runs hugind with the simulator and hugin-gtk inside a headless sway, and
-# saves a screenshot. Nothing appears on the real desktop.
+# Runs hugind (with the simulator, by default) and hugin-gtk inside a headless sway, and
+# saves a screenshot. Nothing appears on the real desktop and no sound is
+# played.
 #
 #   scripts/gui-screenshot.sh OUTPUT.png [hugin-gtk arguments...]
 #
 # Run from the repository root inside the dev shell, after `cargo build`.
 # WAIT sets the seconds to let the waterfall fill before the shot (default 6).
+# DEVICE selects the receiver (default "sim"), e.g. DEVICE=airspyhf.
 set -eu
 
 out=${1:?usage: gui-screenshot.sh OUTPUT.png [hugin-gtk arguments...]}
@@ -28,7 +30,7 @@ export XDG_RUNTIME_DIR=$runtime
 unset WAYLAND_DISPLAY DISPLAY SWAYSOCK
 printf 'output HEADLESS-1 resolution 1280x720\ndefault_border none\n' > "$runtime/sway.conf"
 
-target/debug/hugind --listen "unix:$runtime/hugind.sock" --device sim 2> "$runtime/hugind.log" &
+target/debug/hugind --listen "unix:$runtime/hugind.sock" --device "${DEVICE:-sim}" 2> "$runtime/hugind.log" &
 engine_pid=$!
 WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 "$sway" -c "$runtime/sway.conf" > "$runtime/sway.log" 2>&1 &
 sway_pid=$!
@@ -38,7 +40,7 @@ for _ in $(seq 1 50); do
 done
 
 export WAYLAND_DISPLAY=wayland-1
-GDK_BACKEND=wayland target/debug/hugin-gtk --connect "unix:$runtime/hugind.sock" "$@" &
+GDK_BACKEND=wayland target/debug/hugin-gtk --connect "unix:$runtime/hugind.sock" --no-audio "$@" &
 gtk_pid=$!
 sleep "${WAIT:-6}"
 "$grim" "$out"

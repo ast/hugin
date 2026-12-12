@@ -1,13 +1,18 @@
+use crate::channel_entry::ChannelEntry;
+use crate::channel_worker::{ChannelCtl, ChannelWorker};
 use crate::controller_msg::ControllerMsg;
 use crate::open_device::OpenDevice;
 use crate::running_stream::RunningStream;
 use crate::spectrum_worker::SpectrumWorker;
 use crate::stream::{EngineSink, FanOut, FlowMode, SourceState};
-use crate::{Joined, SpectrumRow, StateEvent};
+use crate::{AudioPacket, Joined, SpectrumRow, StateEvent};
 use crossbeam_channel::{Receiver, select};
 use hugin_device::{Driver, SourceEvent};
-use hugin_proto::{ClientMsg, Command, EngineState, ServerMsg, StateChange};
-use hugin_types::{ClientId, DeviceArgs};
+use hugin_plugin_api::Registry;
+use hugin_proto::{
+    ChannelConfig, ClientMsg, Command, DemodDesc, EngineState, ServerMsg, StateChange,
+};
+use hugin_types::{ChannelId, ClientId, DeviceArgs, ParamValue};
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::{broadcast, mpsc};
@@ -16,11 +21,20 @@ use tracing::{debug, info, warn};
 /// State changes a connection may fall behind by before it is disconnected.
 const EVENT_BACKLOG: usize = 1024;
 
-/// Spectrum rows a connection may fall behind by before it skips some.
-const ROW_BACKLOG: usize = 64;
+/// Spectrum rows a connection may fall behind by before it skips some. Rows
+/// are megabytes each at large FFT sizes, so this is kept short.
+pub(crate) const ROW_BACKLOG: usize = 4;
+
+/// Audio packets (20 ms each) a connection may fall behind by.
+const AUDIO_BACKLOG: usize = 32;
 
 /// Frames the spectrum thread may have waiting.
 const SPECTRUM_QUEUE: usize = 4;
+
+/// Frames a channel thread may have waiting: about 100 ms.
+const CHANNEL_QUEUE: usize = 20;
+
+const MAX_CHANNELS: usize = 8;
 
 struct ClientEntry {
     name: String,
@@ -32,38 +46,46 @@ struct ClientEntry {
 pub(crate) struct Controller {
     rx: Receiver<ControllerMsg>,
     drivers: Vec<Box<dyn Driver>>,
+    plugins: Registry,
     state: EngineState,
     revision: u64,
     next_client: u32,
+    next_channel: u32,
     clients: HashMap<ClientId, ClientEntry>,
     events: broadcast::Sender<StateEvent>,
     rows: broadcast::Sender<Arc<SpectrumRow>>,
     device: Option<OpenDevice>,
+    channels: Vec<ChannelEntry>,
 }
 
 impl Controller {
-    pub(crate) fn new(rx: Receiver<ControllerMsg>, drivers: Vec<Box<dyn Driver>>) -> Self {
+    pub(crate) fn new(
+        rx: Receiver<ControllerMsg>,
+        drivers: Vec<Box<dyn Driver>>,
+        plugins: Registry,
+    ) -> Self {
         let (events, _) = broadcast::channel(EVENT_BACKLOG);
         let (rows, _) = broadcast::channel(ROW_BACKLOG);
         Controller {
             rx,
             drivers,
+            plugins,
             state: EngineState::default(),
             revision: 0,
             next_client: 1,
+            next_channel: 1,
             clients: HashMap::new(),
             events,
             rows,
             device: None,
+            channels: Vec::new(),
         }
     }
 
     pub(crate) fn run(mut self) {
         loop {
             let source_events = self
-                .device
-                .as_ref()
-                .and_then(|device| device.stream.as_ref())
+                .stream()
                 .map(|stream| stream.events.clone())
                 .unwrap_or_else(crossbeam_channel::never);
 
@@ -85,6 +107,12 @@ impl Controller {
         debug!("controller stopped");
     }
 
+    fn stream(&self) -> Option<&RunningStream> {
+        self.device
+            .as_ref()
+            .and_then(|device| device.stream.as_ref())
+    }
+
     fn on_msg(&mut self, msg: ControllerMsg) {
         match msg {
             ControllerMsg::Join {
@@ -94,10 +122,19 @@ impl Controller {
             } => {
                 let client_id = ClientId(self.next_client);
                 self.next_client += 1;
+                let demods = self
+                    .plugins
+                    .demods()
+                    .map(|info| DemodDesc {
+                        id: info.id.into(),
+                        name: info.name.into(),
+                    })
+                    .collect();
                 let joined = Joined {
                     client_id,
                     revision: self.revision,
                     snapshot: self.state.clone(),
+                    demods,
                     events: self.events.subscribe(),
                     rows: self.rows.subscribe(),
                 };
@@ -114,6 +151,14 @@ impl Controller {
             }
             ControllerMsg::Local { cmd, reply } => {
                 let _ = reply.send(self.apply(None, cmd));
+            }
+            ControllerMsg::Audio { channel, reply } => {
+                let audio = self
+                    .channels
+                    .iter()
+                    .find(|entry| entry.id == channel)
+                    .map(|entry| entry.audio.subscribe());
+                let _ = reply.send(audio);
             }
             ControllerMsg::Shutdown => {}
         }
@@ -207,7 +252,43 @@ impl Controller {
                 }
                 Ok(())
             }
-            other => Err(format!("command not implemented yet: {other:?}")),
+            Command::CreateChannel(config) => self.create_channel(origin, config),
+            Command::RemoveChannel(id) => {
+                let index = self.channel_index(id)?;
+                self.channels.remove(index);
+                self.commit(origin, StateChange::ChannelRemoved(id));
+                Ok(())
+            }
+            Command::SetChannelFreq(id, hz) => {
+                if !hz.is_finite() {
+                    return Err(format!("invalid channel frequency {hz} Hz"));
+                }
+                let index = self.channel_index(id)?;
+                let entry = &mut self.channels[index];
+                entry.freq_hz = hz;
+                if let Some(worker) = &entry.worker {
+                    worker.send(ChannelCtl::Freq(hz));
+                }
+                self.commit_channel(origin, index);
+                Ok(())
+            }
+            Command::SetChannelDemod(id, demod_id) => {
+                let index = self.channel_index(id)?;
+                let registered = self
+                    .plugins
+                    .demod(&demod_id)
+                    .ok_or_else(|| format!("unknown demodulator '{demod_id}'"))?;
+                let entry = &mut self.channels[index];
+                entry.demod = (registered.create)();
+                entry.demod_id = demod_id;
+                entry.channel_rate = registered.info.channel_rate;
+                self.push_demod(index);
+                self.commit_channel(origin, index);
+                Ok(())
+            }
+            Command::SetChannelParam { channel, id, value } => {
+                self.set_channel_param(origin, channel, &id, &value)
+            }
         }
     }
 
@@ -215,6 +296,105 @@ impl Controller {
         self.device
             .as_mut()
             .ok_or_else(|| "no device is open".to_string())
+    }
+
+    fn channel_index(&self, id: ChannelId) -> Result<usize, String> {
+        self.channels
+            .iter()
+            .position(|entry| entry.id == id)
+            .ok_or_else(|| format!("there is no channel {id}"))
+    }
+
+    fn create_channel(
+        &mut self,
+        origin: Option<ClientId>,
+        config: ChannelConfig,
+    ) -> Result<(), String> {
+        if self.channels.len() >= MAX_CHANNELS {
+            return Err(format!("at most {MAX_CHANNELS} channels"));
+        }
+        if !config.freq_hz.is_finite() {
+            return Err(format!("invalid channel frequency {} Hz", config.freq_hz));
+        }
+        let registered = self
+            .plugins
+            .demod(&config.demod)
+            .ok_or_else(|| format!("unknown demodulator '{}'", config.demod))?;
+        let (audio, _) = broadcast::channel::<Arc<AudioPacket>>(AUDIO_BACKLOG);
+
+        let id = ChannelId(self.next_channel);
+        self.next_channel += 1;
+        self.channels.push(ChannelEntry {
+            id,
+            freq_hz: config.freq_hz,
+            demod_id: config.demod,
+            demod: (registered.create)(),
+            channel_rate: registered.info.channel_rate,
+            audio,
+            worker: None,
+        });
+        let index = self.channels.len() - 1;
+        self.start_worker(index);
+        let state = self.channels[index].state(self.band());
+        self.commit(origin, StateChange::ChannelAdded(state));
+        Ok(())
+    }
+
+    fn set_channel_param(
+        &mut self,
+        origin: Option<ClientId>,
+        channel: ChannelId,
+        id: &str,
+        value: &ParamValue,
+    ) -> Result<(), String> {
+        let index = self.channel_index(channel)?;
+        self.channels[index]
+            .demod
+            .set_param(id, value)
+            .map_err(|err| err.to_string())?;
+        self.push_demod(index);
+        self.commit_channel(origin, index);
+        Ok(())
+    }
+
+    /// Hands a running channel a copy of its demodulator as now configured.
+    fn push_demod(&self, index: usize) {
+        let entry = &self.channels[index];
+        if let Some(worker) = &entry.worker {
+            worker.send(ChannelCtl::Demod {
+                demod: entry.demod.clone_box(),
+                channel_rate: entry.channel_rate,
+            });
+        }
+    }
+
+    /// Starts a channel's thread, if the receiver is streaming.
+    fn start_worker(&mut self, index: usize) {
+        let Some(stream) = self
+            .device
+            .as_ref()
+            .and_then(|device| device.stream.as_ref())
+        else {
+            return;
+        };
+        let entry = &mut self.channels[index];
+        if entry.channel_rate as f64 > stream.state.sample_rate() {
+            warn!(channel = %entry.id, "the receiver's sample rate is too low for this channel");
+            return;
+        }
+        entry.worker = Some(ChannelWorker::spawn(
+            stream.fan_out.add_tap(CHANNEL_QUEUE),
+            entry.freq_hz,
+            entry.demod.clone_box(),
+            entry.channel_rate,
+            entry.audio.clone(),
+        ));
+    }
+
+    /// Centre frequency and sample rate of the running stream.
+    fn band(&self) -> Option<(f64, f64)> {
+        self.stream()
+            .map(|stream| (stream.state.center_hz(), stream.state.sample_rate()))
     }
 
     fn open_device(&mut self, origin: Option<ClientId>, args: &DeviceArgs) -> Result<(), String> {
@@ -290,16 +470,22 @@ impl Controller {
             SpectrumWorker::spawn(fan_out.add_tap(SPECTRUM_QUEUE), spectrum_config, rows);
         let sink = EngineSink::new(Arc::clone(&fan_out), Arc::clone(&state), flow, event_tx);
 
-        device
-            .receiver
-            .start(Box::new(sink))
-            .map_err(|err| err.to_string())?;
+        // Everything that consumes is in place before the first sample.
         device.stream = Some(RunningStream {
             fan_out,
             state,
             events,
             spectrum,
         });
+        for index in 0..self.channels.len() {
+            self.start_worker(index);
+        }
+
+        let device = self.device.as_mut().expect("checked above");
+        if let Err(err) = device.receiver.start(Box::new(sink)) {
+            self.stop_stream();
+            return Err(err.to_string());
+        }
         info!(rate, block_len, ?flow, "stream started");
         Ok(())
     }
@@ -322,13 +508,28 @@ impl Controller {
             lost = stream.state.lost_samples(),
             "stream stopped"
         );
+        for entry in &mut self.channels {
+            entry.worker = None;
+        }
         drop(stream.spectrum);
     }
 
-    /// Broadcasts the device as it now is.
+    /// Broadcasts the device as it now is, and every channel whose status
+    /// changed with it.
     fn commit_device(&mut self, origin: Option<ClientId>) {
         let device = self.device.as_ref().map(OpenDevice::state);
         self.commit(origin, StateChange::Device(device));
+        for index in 0..self.channels.len() {
+            let state = self.channels[index].state(self.band());
+            if self.state.channels.get(index) != Some(&state) {
+                self.commit(origin, StateChange::ChannelChanged(state));
+            }
+        }
+    }
+
+    fn commit_channel(&mut self, origin: Option<ClientId>, index: usize) {
+        let state = self.channels[index].state(self.band());
+        self.commit(origin, StateChange::ChannelChanged(state));
     }
 
     /// Applies a change to the state and broadcasts it to every client.

@@ -17,6 +17,7 @@ mod channel_state;
 mod channel_status;
 mod client_msg;
 mod command;
+mod demod_desc;
 mod device_state;
 mod endpoint;
 mod engine_state;
@@ -49,6 +50,7 @@ pub use channel_state::ChannelState;
 pub use channel_status::ChannelStatus;
 pub use client_msg::ClientMsg;
 pub use command::Command;
+pub use demod_desc::DemodDesc;
 pub use device_state::DeviceState;
 pub use endpoint::Endpoint;
 pub use engine_state::EngineState;
@@ -78,7 +80,7 @@ pub use window_kind::WindowKind;
 pub const MAGIC: [u8; 4] = *b"HUGN";
 
 /// Both sides must use exactly the same version.
-pub const PROTO_VERSION: u16 = 2;
+pub const PROTO_VERSION: u16 = 4;
 
 /// Largest frame body (tag byte included) either side will send or accept.
 pub const MAX_FRAME_LEN: usize = 1 << 20;

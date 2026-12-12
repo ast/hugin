@@ -4,6 +4,10 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
+[features]
+# Audio output through the sound card, and Opus decoding.
+playback = ["dep:cpal", "dep:opus"]
+
 [dependencies]
 hugin-types.workspace = true
 hugin-proto.workspace = true
@@ -12,3 +16,5 @@ futures-util.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
+cpal = { workspace = true, optional = true }
+opus = { workspace = true, optional = true }

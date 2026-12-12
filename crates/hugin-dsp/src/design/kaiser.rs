@@ -1,5 +1,6 @@
 //! Kaiser-window FIR design, in `f64`.
 
+use num_complex::Complex32;
 use std::f64::consts::{PI, TAU};
 
 /// Modified Bessel function of the first kind, order zero.
@@ -51,6 +52,35 @@ pub fn kaiser_lowpass(n_taps: usize, cutoff: f64, beta: f64) -> Vec<f64> {
             let r = if m > 0.0 { x / m } else { 0.0 };
             let window = bessel_i0(beta * (1.0 - r * r).max(0.0).sqrt()) / i0_beta;
             sinc * window
+        })
+        .collect()
+}
+
+/// Complex band-pass filter passing `f_lo..f_hi` (Hz, either may be
+/// negative), with unity gain in the passband. The edges are the -6 dB
+/// points; the response falls to `att_db` down within `transition_hz`
+/// centred on each edge.
+pub fn kaiser_bandpass(
+    sample_rate: f64,
+    f_lo: f64,
+    f_hi: f64,
+    transition_hz: f64,
+    att_db: f64,
+) -> Vec<Complex32> {
+    assert!(f_hi > f_lo && transition_hz > 0.0 && sample_rate > 0.0);
+    // An odd length gives a whole-sample delay.
+    let n = kaiser_taps(att_db, transition_hz / sample_rate) | 1;
+    let mut h = kaiser_lowpass(n, (f_hi - f_lo) / 2.0 / sample_rate, kaiser_beta(att_db));
+    let dc: f64 = h.iter().sum();
+    h.iter_mut().for_each(|x| *x /= dc);
+
+    let center = (f_lo + f_hi) / 2.0 / sample_rate;
+    let middle = (n - 1) as f64 / 2.0;
+    h.iter()
+        .enumerate()
+        .map(|(i, &c)| {
+            let angle = TAU * center * (i as f64 - middle);
+            Complex32::new((c * angle.cos()) as f32, (c * angle.sin()) as f32)
         })
         .collect()
 }

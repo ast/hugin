@@ -1,9 +1,17 @@
 //! The connection to the engine, on a thread of its own so that the GTK main
 //! loop never waits for the network.
 
-use hugin_client::{Client, ServerEvent};
-use hugin_proto::{ClientMsg, Endpoint, MediaHeader, MediaKind, ServerMsg, SpectrumFrame, Welcome};
+use hugin_client::{AudioDecoder, AudioSink, Client, ServerEvent};
+use hugin_proto::{
+    AudioCodec, ClientMsg, Endpoint, MediaHeader, MediaKind, ServerMsg, SpectrumFrame, Welcome,
+};
 use tokio::sync::mpsc;
+
+/// Subscription id of the main spectrum display.
+pub const SPECTRUM_SUB: u32 = 1;
+
+/// Subscription id of the audio of the selected channel.
+pub const AUDIO_SUB: u32 = 2;
 
 /// What the network thread tells the user interface.
 #[derive(Debug)]
@@ -18,10 +26,19 @@ pub enum UiEvent {
 /// Media frames the interface may have waiting before new ones are dropped.
 const UI_BACKLOG: usize = 64;
 
+/// Where the network thread sends the audio it receives.
+pub struct Playback {
+    pub sink: AudioSink,
+    /// The codec the interface subscribes with.
+    pub codec: AudioCodec,
+}
+
 /// Connects to the engine. Returns a sender for messages to the engine and
-/// a receiver for what comes back.
+/// a receiver for what comes back. Audio goes straight from the network
+/// thread to `playback`, without a detour through the interface.
 pub fn spawn(
     endpoint: Endpoint,
+    playback: Option<Playback>,
 ) -> (
     mpsc::UnboundedSender<ClientMsg>,
     async_channel::Receiver<UiEvent>,
@@ -37,6 +54,12 @@ pub fn spawn(
                 .build()
                 .expect("could not start the network runtime");
             let ended = runtime.block_on(async {
+                let mut audio = match playback {
+                    Some(playback) => Some((AudioDecoder::new(playback.codec)?, playback.sink)),
+                    None => None,
+                };
+                let mut samples = Vec::new();
+
                 let (mut client, welcome) = Client::connect(&endpoint, "hugin-gtk")
                     .await
                     .map_err(|err| err.to_string())?;
@@ -57,15 +80,24 @@ pub fn spawn(
                                     return Ok(());
                                 }
                             }
-                            Some(ServerEvent::Media(header, payload)) => {
-                                if header.kind == MediaKind::Spectrum
-                                    && let Ok(frame) = SpectrumFrame::decode(payload)
-                                {
-                                    // A busy interface skips frames rather
-                                    // than fall behind.
-                                    let _ = to_ui.try_send(UiEvent::Spectrum(header, frame));
+                            Some(ServerEvent::Media(header, payload)) => match header.kind {
+                                MediaKind::Spectrum => {
+                                    if let Ok(frame) = SpectrumFrame::decode(payload) {
+                                        // A busy interface skips frames
+                                        // rather than fall behind.
+                                        let _ = to_ui.try_send(UiEvent::Spectrum(header, frame));
+                                    }
                                 }
-                            }
+                                MediaKind::Audio => {
+                                    if header.sub == AUDIO_SUB
+                                        && let Some((decoder, sink)) = audio.as_mut()
+                                    {
+                                        samples.clear();
+                                        decoder.decode(&payload, &mut samples);
+                                        sink.push(&samples);
+                                    }
+                                }
+                            },
                         },
                     }
                 }

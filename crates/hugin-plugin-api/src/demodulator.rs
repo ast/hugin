@@ -1,0 +1,31 @@
+use crate::PluginError;
+use hugin_types::{ParamDesc, ParamValue};
+use num_complex::Complex32;
+
+/// Turns the IQ of one channel into audio. Runs in the real-time audio path
+/// of a channel thread, so `process` must not block or allocate in the
+/// steady state.
+pub trait Demodulator: Send {
+    /// Sample rate of the audio produced, in Hz. Must divide 48000.
+    fn audio_rate(&self) -> u32;
+
+    /// The demodulator's settings and their current values.
+    fn params(&self) -> Vec<(ParamDesc, ParamValue)>;
+
+    /// Returns the value actually set, which may be the nearest allowed one.
+    fn set_param(&mut self, id: &str, value: &ParamValue) -> Result<ParamValue, PluginError>;
+
+    /// The band the demodulator listens to, in Hz relative to the channel
+    /// frequency. Shown on the spectrum display.
+    fn passband(&self) -> (f32, f32);
+
+    /// Consumes all of `iq`, which is centred on the channel frequency at
+    /// the rate named in the demodulator's `DemodInfo`, and appends audio.
+    fn process(&mut self, iq: &[Complex32], audio: &mut Vec<f32>);
+
+    /// Forgets all history, as after a gap in the input.
+    fn reset(&mut self);
+
+    /// A copy with the same settings and no history.
+    fn clone_box(&self) -> Box<dyn Demodulator>;
+}

@@ -17,7 +17,7 @@ struct TestEngine {
 fn start_engine() -> TestEngine {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("hugind.sock");
-    let engine = Engine::start(Vec::new());
+    let engine = Engine::start(Vec::new(), hugin_plugins::registry());
     let listener = bind_unix(&path).unwrap();
     tokio::spawn(serve_unix(listener, engine.handle()));
     TestEngine {

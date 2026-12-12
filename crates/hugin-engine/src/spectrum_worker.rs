@@ -1,15 +1,22 @@
 use crate::SpectrumRow;
+use crate::controller::ROW_BACKLOG;
 use crate::stream::{FrameFlags, Tap};
+use crate::windower::Windower;
 use crossbeam_channel::RecvTimeoutError;
+use hugin_buf::SharedBufferPool;
 use hugin_dsp::spectrum::{Analyzer, Window};
 use hugin_proto::{SpectrumConfig, WindowKind};
 use hugin_types::StreamTime;
-use num_complex::Complex32;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 use tokio::sync::broadcast;
+use tracing::error;
+
+/// Row buffers beyond those that can sit in the broadcast queue: one being
+/// filled and one in the hands of each of a few connections.
+const POOL_MARGIN: usize = 6;
 
 /// The thread that turns wideband IQ into spectrum rows. Dropping the handle
 /// stops it.
@@ -54,6 +61,15 @@ fn window(kind: WindowKind) -> Window {
     }
 }
 
+/// What depends on the sample rate; rebuilt if it changes.
+struct ForRate {
+    rate: f64,
+    /// Samples between rows.
+    hop: usize,
+    windower: Windower,
+    analyzer: Analyzer,
+}
+
 fn run(
     tap: Tap,
     config: SpectrumConfig,
@@ -61,14 +77,9 @@ fn run(
     stop: Arc<AtomicBool>,
 ) {
     let size = config.fft_size as usize;
-    let mut analyzer: Option<(f64, Analyzer)> = None;
-
-    // The most recent samples, ending just before sample `buf_end`.
-    let mut buf: Vec<Complex32> = Vec::new();
-    let mut buf_end: u64 = 0;
-    // The next FFT window ends just before this sample.
-    let mut next_end: u64 = 0;
-    let mut geometry: Option<(u32, f64)> = None;
+    let pool = SharedBufferPool::<f32>::new(ROW_BACKLOG + POOL_MARGIN, size);
+    let mut for_rate: Option<ForRate> = None;
+    let mut epoch = None;
     let mut discontinuity = true;
 
     while !stop.load(Ordering::Relaxed) {
@@ -79,55 +90,61 @@ fn run(
         };
         let rate = frame.sample_rate;
 
+        if for_rate.as_ref().is_none_or(|state| state.rate != rate) {
+            // The row rate is fixed as a number of samples between rows.
+            let hop = (rate / config.rows_per_s as f64).round().max(1.0) as usize;
+            let windower = match Windower::new(size, hop) {
+                Ok(windower) => windower,
+                Err(err) => {
+                    error!(%err, size, "could not set up the spectrum's sample buffer");
+                    return;
+                }
+            };
+            let analyzer = Analyzer::with_window(size, rate as f32, window(config.window));
+            for_rate = Some(ForRate {
+                rate,
+                hop,
+                windower,
+                analyzer,
+            });
+            epoch = None;
+        }
+        let ForRate {
+            hop,
+            windower,
+            analyzer,
+            ..
+        } = for_rate.as_mut().expect("just set");
+
         // Never transform a window that spans a gap or a retune.
-        let contiguous = frame.seq == buf_end
+        let contiguous = frame.seq == windower.position()
             && !frame.flags.contains(FrameFlags::DISCONTINUITY)
-            && geometry == Some((frame.epoch, rate));
+            && epoch == Some(frame.epoch);
         if !contiguous {
-            buf.clear();
-            next_end = frame.seq + size as u64;
-            geometry = Some((frame.epoch, rate));
+            windower.restart(frame.seq);
+            epoch = Some(frame.epoch);
             discontinuity = true;
         }
-        buf.extend_from_slice(frame.samples());
-        buf_end = frame.end_seq();
 
-        if analyzer
-            .as_ref()
-            .is_none_or(|(for_rate, _)| *for_rate != rate)
-        {
-            analyzer = Some((
-                rate,
-                Analyzer::with_window(size, rate as f32, window(config.window)),
-            ));
-        }
-        let (_, analyzer) = analyzer.as_mut().expect("just created");
-
-        let hop = (rate / config.rows_per_s as f64).round().max(1.0) as u64;
-        while next_end <= buf_end {
-            let buf_start = buf_end - buf.len() as u64;
-            let start = (next_end - size as u64 - buf_start) as usize;
-            let mut db = vec![0.0; size];
-            analyzer.process(&buf[start..start + size], &mut db);
+        let dur_us = (*hop as f64 * 1e6 / rate) as u32;
+        windower.push(frame.samples(), |start, samples| {
+            // With every buffer still in the hands of slow clients, the row
+            // is skipped rather than waited for.
+            let Some(mut power) = pool.try_get() else {
+                discontinuity = true;
+                return;
+            };
+            analyzer.process_power(samples, &mut power);
             // An error only means that no client is connected.
             let _ = rows.send(Arc::new(SpectrumRow {
-                t: StreamTime::from_samples(next_end - size as u64, rate),
-                dur_us: (hop as f64 * 1e6 / rate) as u32,
+                t: StreamTime::from_samples(start, rate),
+                dur_us,
                 center_hz: frame.center_hz,
                 sample_rate: rate,
                 discontinuity,
-                db,
+                power: power.freeze(),
             }));
             discontinuity = false;
-            next_end += hop;
-        }
-
-        // Keep only what the next window needs.
-        let buf_start = buf_end - buf.len() as u64;
-        let keep_from = next_end.saturating_sub(size as u64);
-        if keep_from > buf_start {
-            let surplus = ((keep_from - buf_start) as usize).min(buf.len());
-            buf.drain(..surplus);
-        }
+        });
     }
 }

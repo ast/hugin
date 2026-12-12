@@ -5,6 +5,10 @@
 //! tokio runtime and talk to it through an `EngineHandle`. Samples flow from
 //! the receiver through `stream::FanOut` to the DSP threads.
 
+mod audio_packet;
+mod audio_sub;
+mod channel_entry;
+mod channel_worker;
 mod conn_error;
 mod connection;
 mod controller;
@@ -21,7 +25,9 @@ mod spectrum_sub;
 mod spectrum_worker;
 mod state_event;
 pub mod stream;
+mod windower;
 
+pub use audio_packet::AudioPacket;
 pub use conn_error::ConnError;
 pub use connection::run_connection;
 pub use engine::Engine;

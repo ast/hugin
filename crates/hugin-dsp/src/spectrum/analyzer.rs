@@ -12,6 +12,8 @@ pub struct Analyzer {
     scratch: Vec<Complex32>,
     sample_rate: f32,
     correction: f32,
+    /// `correction` as a factor on linear power.
+    scale: f32,
 }
 
 impl Analyzer {
@@ -47,6 +49,7 @@ impl Analyzer {
             scratch,
             sample_rate,
             correction: fft_n_correction + window_correction,
+            scale: 10f32.powf((fft_n_correction + window_correction) / 10.0),
         }
     }
 
@@ -76,6 +79,31 @@ impl Analyzer {
         assert!(bin < self.size(), "Bin index out of bounds");
 
         (bin as f32 - self.dc_bin() as f32) * self.sample_rate / self.size() as f32
+    }
+
+    /// Like `process`, but gives linear power (1.0 is 0 dBFS) and so avoids
+    /// a logarithm per bin. For callers that reduce many bins to few before
+    /// converting to dB.
+    pub fn process_power(&mut self, input: &[Complex32], output: &mut [f32]) {
+        assert_eq!(
+            input.len(),
+            self.buffer.len(),
+            "Input size must match FFT size"
+        );
+        assert_eq!(
+            output.len(),
+            self.buffer.len(),
+            "Output size must match FFT size"
+        );
+
+        for ((dst, &sample), &w) in self.buffer.iter_mut().zip(input).zip(&self.window) {
+            *dst = sample * w;
+        }
+        self.fft
+            .process_with_scratch(&mut self.buffer, &mut self.scratch);
+        for (out, sample) in output.iter_mut().zip(&self.buffer) {
+            *out = sample.norm_sqr() * self.scale;
+        }
     }
 
     /// `input` and `output` must both be `size()` long. Bins with no power

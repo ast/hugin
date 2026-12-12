@@ -1,6 +1,7 @@
 use crate::EngineHandle;
 use crate::controller::Controller;
 use hugin_device::Driver;
+use hugin_plugin_api::Registry;
 use std::thread::{self, JoinHandle};
 
 /// Owns the controller thread. Dropping it shuts the engine down.
@@ -11,12 +12,13 @@ pub struct Engine {
 }
 
 impl Engine {
-    /// `drivers` are the receiver backends clients can open devices with.
-    pub fn start(drivers: Vec<Box<dyn Driver>>) -> Engine {
+    /// `drivers` are the receiver backends clients can open devices with;
+    /// `plugins` holds the demodulators channels can use.
+    pub fn start(drivers: Vec<Box<dyn Driver>>, plugins: Registry) -> Engine {
         let (tx, rx) = crossbeam_channel::unbounded();
         let thread = thread::Builder::new()
             .name("hugin-controller".into())
-            .spawn(move || Controller::new(rx, drivers).run())
+            .spawn(move || Controller::new(rx, drivers, plugins).run())
             .expect("failed to spawn the controller thread");
         Engine {
             handle: EngineHandle::new(tx),

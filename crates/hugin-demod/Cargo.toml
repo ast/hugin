@@ -1,0 +1,11 @@
+[package]
+name = "hugin-demod"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+hugin-dsp.workspace = true
+hugin-plugin-api.workspace = true
+hugin-types.workspace = true
+num-complex.workspace = true

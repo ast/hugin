@@ -17,12 +17,17 @@ hugin-dsp = { path = "crates/hugin-dsp" }
 hugin-testsig = { path = "crates/hugin-testsig" }
 hugin-device = { path = "crates/hugin-device" }
 hugin-dev-sim = { path = "crates/hugin-dev-sim" }
+hugin-dev-airspyhf = { path = "crates/hugin-dev-airspyhf" }
+hugin-plugin-api = { path = "crates/hugin-plugin-api" }
+hugin-demod = { path = "crates/hugin-demod" }
+hugin-plugins = { path = "crates/hugin-plugins" }
 
 anyhow = "1"
 arc-swap = "1"
 async-channel = "2"
 bytemuck = "1"
 bytes = "1"
+cpal = "0.18"
 clap = { version = "4", features = ["derive"] }
 crossbeam-channel = "0.5"
 fastrand = "2"
@@ -31,8 +36,10 @@ gtk = { package = "gtk4", version = "0.11", features = ["v4_12"] }
 libloading = "0.9"
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 nix = { version = "0.31", features = ["mman", "fs", "feature"] }
+opus = "0.4"
 num-complex = { version = "0.4", features = ["bytemuck"] }
 parking_lot = "0.12"
+pkg-config = "0.3"
 postcard = { version = "1", default-features = false, features = ["use-std"] }
 rustfft = "6"
 serde = { version = "1", features = ["derive"] }
@@ -54,6 +61,9 @@ opt-level = 3
 opt-level = 3
 
 [profile.dev.package.hugin-dev-sim]
+opt-level = 3
+
+[profile.dev.package.hugin-demod]
 opt-level = 3
 
 [profile.dev.package."*"]

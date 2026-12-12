@@ -1,28 +1,46 @@
 /// Reduces full-resolution spectrum rows to a viewer's window: a frequency
 /// range shown in a given number of columns.
 ///
-/// Rows are accumulated until `reset`, so several of them can be merged into
-/// one output row without losing a short burst: the maximum trace holds the
-/// peak of every bin and row that fell into a column.
+/// Rows are linear power. They are accumulated until `reset`, so several can
+/// be merged into one output row without losing a short burst: the maximum
+/// trace holds the peak of every bin and row that fell into a column. Levels
+/// are converted to dB only when read, once per column, so reducing a
+/// million-point row costs a comparison per bin and no logarithms.
 #[derive(Debug, Clone)]
 pub struct Viewport {
     f_lo: f64,
     f_hi: f64,
+    /// Which statistics are kept: max, avg, min.
+    want: (bool, bool, bool),
     /// For each column, the range of row bins it covers, if any.
     ranges: Vec<Option<(usize, usize)>>,
     /// Centre frequency, sample rate and length of the rows `ranges` is for.
     geometry: Option<(f64, f64, usize)>,
     max: Vec<f32>,
     min: Vec<f32>,
-    /// Sum of linear power and number of values in it.
     sum: Vec<f64>,
+    /// Bins accumulated per column; zero means no data.
     count: Vec<u32>,
     rows: u32,
 }
 
 impl Viewport {
-    /// A window from `f_lo` to `f_hi` (absolute Hz) in `bins` columns.
+    /// A window from `f_lo` to `f_hi` (absolute Hz) in `bins` columns,
+    /// keeping all three statistics.
     pub fn new(f_lo: f64, f_hi: f64, bins: usize) -> Viewport {
+        Viewport::with_traces(f_lo, f_hi, bins, true, true, true)
+    }
+
+    /// Like `new`, but only does the work for the statistics asked for. The
+    /// accessors of the others report no data.
+    pub fn with_traces(
+        f_lo: f64,
+        f_hi: f64,
+        bins: usize,
+        max: bool,
+        avg: bool,
+        min: bool,
+    ) -> Viewport {
         assert!(
             f_hi > f_lo && bins > 0,
             "a viewport needs a positive width and at least one bin"
@@ -30,10 +48,11 @@ impl Viewport {
         Viewport {
             f_lo,
             f_hi,
+            want: (max, avg, min),
             ranges: vec![None; bins],
             geometry: None,
-            max: vec![f32::NAN; bins],
-            min: vec![f32::NAN; bins],
+            max: vec![0.0; bins],
+            min: vec![f32::INFINITY; bins],
             sum: vec![0.0; bins],
             count: vec![0; bins],
             rows: 0,
@@ -57,29 +76,28 @@ impl Viewport {
         self.rows
     }
 
-    /// Accumulates one row of dBFS values with DC in bin `len / 2`, taken at
-    /// `center_hz` and `sample_rate`.
-    pub fn add(&mut self, center_hz: f64, sample_rate: f64, row_db: &[f32]) {
-        let geometry = (center_hz, sample_rate, row_db.len());
+    /// Accumulates one row of linear power with DC in bin `len / 2`, taken
+    /// at `center_hz` and `sample_rate`.
+    pub fn add(&mut self, center_hz: f64, sample_rate: f64, power: &[f32]) {
+        let geometry = (center_hz, sample_rate, power.len());
         if self.geometry != Some(geometry) {
-            self.map_columns(center_hz, sample_rate, row_db.len());
+            self.map_columns(center_hz, sample_rate, power.len());
             self.geometry = Some(geometry);
         }
+        let (want_max, want_avg, want_min) = self.want;
 
         for (column, range) in self.ranges.iter().enumerate() {
             let Some((start, end)) = *range else { continue };
-            let (mut max, mut min) = (self.max[column], self.min[column]);
-            let mut sum = 0.0;
-            for &db in &row_db[start..end] {
-                // f32::max and min ignore a NaN operand, which is what an
-                // empty column starts as.
-                max = max.max(db);
-                min = min.min(db);
-                sum += 10f64.powf(db as f64 / 10.0);
+            let bins = &power[start..end];
+            if want_max {
+                self.max[column] = bins.iter().fold(self.max[column], |acc, &p| acc.max(p));
             }
-            self.max[column] = max;
-            self.min[column] = min;
-            self.sum[column] += sum;
+            if want_min {
+                self.min[column] = bins.iter().fold(self.min[column], |acc, &p| acc.min(p));
+            }
+            if want_avg {
+                self.sum[column] += bins.iter().map(|&p| p as f64).sum::<f64>();
+            }
             self.count[column] += (end - start) as u32;
         }
         self.rows += 1;
@@ -100,31 +118,46 @@ impl Viewport {
         }
     }
 
-    /// Highest level per column in dBFS; NaN where there is no data.
-    pub fn max(&self) -> &[f32] {
-        &self.max
-    }
-
-    /// Lowest level per column in dBFS; NaN where there is no data.
-    pub fn min(&self) -> &[f32] {
-        &self.min
-    }
-
-    /// Mean power per column in dBFS; NaN where there is no data.
-    pub fn avg(&self) -> impl Iterator<Item = f32> + '_ {
-        self.sum.iter().zip(&self.count).map(|(&sum, &count)| {
-            if count == 0 {
-                f32::NAN
+    /// `values` in dBFS per column, NaN where the column has no data or the
+    /// statistic was not asked for.
+    fn in_db<'a>(
+        &'a self,
+        wanted: bool,
+        values: impl Iterator<Item = f64> + 'a,
+    ) -> impl Iterator<Item = f32> + 'a {
+        values.zip(&self.count).map(move |(value, &count)| {
+            if wanted && count > 0 {
+                (10.0 * value.log10()) as f32
             } else {
-                (10.0 * (sum / count as f64).log10()) as f32
+                f32::NAN
             }
         })
     }
 
+    /// Highest level per column in dBFS.
+    pub fn max_db(&self) -> impl Iterator<Item = f32> + '_ {
+        self.in_db(self.want.0, self.max.iter().map(|&p| p as f64))
+    }
+
+    /// Mean power per column in dBFS.
+    pub fn avg_db(&self) -> impl Iterator<Item = f32> + '_ {
+        let means = self
+            .sum
+            .iter()
+            .zip(&self.count)
+            .map(|(&sum, &count)| sum / count.max(1) as f64);
+        self.in_db(self.want.1, means)
+    }
+
+    /// Lowest level per column in dBFS.
+    pub fn min_db(&self) -> impl Iterator<Item = f32> + '_ {
+        self.in_db(self.want.2, self.min.iter().map(|&p| p as f64))
+    }
+
     /// Starts a new accumulation.
     pub fn reset(&mut self) {
-        self.max.fill(f32::NAN);
-        self.min.fill(f32::NAN);
+        self.max.fill(0.0);
+        self.min.fill(f32::INFINITY);
         self.sum.fill(0.0);
         self.count.fill(0);
         self.rows = 0;
@@ -138,32 +171,47 @@ mod tests {
     /// An 8-bin row at 8 kHz around 100 kHz: bins centred on 96..=103 kHz.
     const CENTER: f64 = 100_000.0;
     const RATE: f64 = 8_000.0;
+    const ROW_DB: [f32; 8] = [-80.0, -70.0, -60.0, -50.0, -40.0, -30.0, -20.0, -10.0];
+
+    fn power(db: &[f32]) -> Vec<f32> {
+        db.iter().map(|&db| 10f32.powf(db / 10.0)).collect()
+    }
 
     fn row() -> Vec<f32> {
-        vec![-80.0, -70.0, -60.0, -50.0, -40.0, -30.0, -20.0, -10.0]
+        power(&ROW_DB)
+    }
+
+    fn close(got: impl Iterator<Item = f32>, expected: &[f32]) {
+        let got: Vec<f32> = got.collect();
+        assert_eq!(got.len(), expected.len());
+        for (i, (a, b)) in got.iter().zip(expected).enumerate() {
+            assert!(
+                (a - b).abs() < 1e-3 || (a.is_nan() && b.is_nan()),
+                "column {i}: {a} != {b} (got {got:?})"
+            );
+        }
     }
 
     #[test]
     fn whole_band_at_full_resolution() {
         let mut viewport = Viewport::new(95_500.0, 103_500.0, 8);
         viewport.add(CENTER, RATE, &row());
-        assert_eq!(viewport.max(), row().as_slice());
-        assert_eq!(viewport.min(), row().as_slice());
-        let avg: Vec<f32> = viewport.avg().collect();
-        for (a, b) in avg.iter().zip(row()) {
-            assert!((a - b).abs() < 1e-4);
-        }
+        close(viewport.max_db(), &ROW_DB);
+        close(viewport.min_db(), &ROW_DB);
+        close(viewport.avg_db(), &ROW_DB);
     }
 
     #[test]
-    fn decimation_keeps_peaks() {
+    fn decimation_keeps_peaks_and_dips() {
         let mut viewport = Viewport::new(95_500.0, 103_500.0, 2);
         viewport.add(CENTER, RATE, &row());
-        assert_eq!(viewport.max(), &[-50.0, -10.0]);
-        assert_eq!(viewport.min(), &[-80.0, -40.0]);
-        // Mean power is dominated by the strongest bin.
-        let avg: Vec<f32> = viewport.avg().collect();
+        close(viewport.max_db(), &[-50.0, -10.0]);
+        close(viewport.min_db(), &[-80.0, -40.0]);
+        // Mean power is dominated by the strongest bin, and lies between
+        // the extremes.
+        let avg: Vec<f32> = viewport.avg_db().collect();
         assert!((avg[1] - (-10.0 + 10.0 * (1.111f32 / 4.0).log10())).abs() < 0.01);
+        assert!(avg[1] > -40.0 && avg[1] < -10.0);
     }
 
     #[test]
@@ -171,9 +219,9 @@ mod tests {
         // 2 kHz around bins 4 and 5, in 8 columns.
         let mut viewport = Viewport::new(99_500.0, 101_500.0, 8);
         viewport.add(CENTER, RATE, &row());
-        assert_eq!(
-            viewport.max(),
-            &[-40.0, -40.0, -40.0, -40.0, -30.0, -30.0, -30.0, -30.0]
+        close(
+            viewport.max_db(),
+            &[-40.0, -40.0, -40.0, -40.0, -30.0, -30.0, -30.0, -30.0],
         );
     }
 
@@ -181,32 +229,32 @@ mod tests {
     fn outside_the_band_there_is_no_data() {
         let mut viewport = Viewport::new(93_500.0, 97_500.0, 4);
         viewport.add(CENTER, RATE, &row());
-        let max = viewport.max();
-        assert!(max[0].is_nan() && max[1].is_nan());
-        assert_eq!(&max[2..], &[-80.0, -70.0]);
-        assert!(viewport.avg().next().unwrap().is_nan());
+        close(viewport.max_db(), &[f32::NAN, f32::NAN, -80.0, -70.0]);
+        close(viewport.min_db(), &[f32::NAN, f32::NAN, -80.0, -70.0]);
+        assert!(viewport.avg_db().next().unwrap().is_nan());
 
         let mut far = Viewport::new(200_000.0, 201_000.0, 4);
         far.add(CENTER, RATE, &row());
-        assert!(far.max().iter().all(|x| x.is_nan()));
+        assert!(far.max_db().all(|x| x.is_nan()));
     }
 
     #[test]
     fn rows_accumulate_until_reset() {
         let mut viewport = Viewport::new(95_500.0, 103_500.0, 8);
         viewport.add(CENTER, RATE, &row());
-        let mut burst = row();
+        let mut burst = ROW_DB;
         burst[2] = 0.0;
         burst[5] = -100.0;
-        viewport.add(CENTER, RATE, &burst);
+        viewport.add(CENTER, RATE, &power(&burst));
         assert_eq!(viewport.rows(), 2);
-        assert_eq!(viewport.max()[2], 0.0);
-        assert_eq!(viewport.min()[5], -100.0);
-        assert_eq!(viewport.max()[5], -30.0);
+        let (max, min): (Vec<f32>, Vec<f32>) =
+            (viewport.max_db().collect(), viewport.min_db().collect());
+        assert!((max[2] - 0.0).abs() < 1e-3 && (min[5] + 100.0).abs() < 1e-3);
+        assert!((max[5] + 30.0).abs() < 1e-3);
 
         viewport.reset();
         assert_eq!(viewport.rows(), 0);
-        assert!(viewport.max().iter().all(|x| x.is_nan()));
+        assert!(viewport.max_db().all(|x| x.is_nan()));
     }
 
     #[test]
@@ -216,18 +264,28 @@ mod tests {
         viewport.reset();
         // Tuned 2 kHz higher, the same row lands two columns to the right.
         viewport.add(CENTER + 2_000.0, RATE, &row());
-        let max = viewport.max();
-        assert!(max[0].is_nan() && max[1].is_nan());
-        assert_eq!(&max[2..], &row()[..6]);
+        close(
+            viewport.max_db(),
+            &[f32::NAN, f32::NAN, -80.0, -70.0, -60.0, -50.0, -40.0, -30.0],
+        );
     }
 
     #[test]
-    fn silent_bins_do_not_poison_the_average() {
+    fn only_the_wanted_statistics_are_kept() {
+        let mut viewport = Viewport::with_traces(95_500.0, 103_500.0, 2, true, false, false);
+        viewport.add(CENTER, RATE, &row());
+        close(viewport.max_db(), &[-50.0, -10.0]);
+        assert!(viewport.min_db().all(|x| x.is_nan()));
+        assert!(viewport.avg_db().all(|x| x.is_nan()));
+    }
+
+    #[test]
+    fn silent_bins_are_minus_infinity_not_an_error() {
         let mut viewport = Viewport::new(95_500.0, 103_500.0, 1);
         let mut silent = row();
-        silent[0] = f32::NEG_INFINITY;
+        silent[0] = 0.0;
         viewport.add(CENTER, RATE, &silent);
-        assert!(viewport.avg().next().unwrap().is_finite());
-        assert_eq!(viewport.min()[0], f32::NEG_INFINITY);
+        assert!(viewport.avg_db().next().unwrap().is_finite());
+        assert_eq!(viewport.min_db().next().unwrap(), f32::NEG_INFINITY);
     }
 }

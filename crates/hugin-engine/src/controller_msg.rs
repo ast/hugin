@@ -1,7 +1,8 @@
-use crate::Joined;
+use crate::{AudioPacket, Joined};
 use hugin_proto::{ClientMsg, Command, ServerMsg};
-use hugin_types::ClientId;
-use tokio::sync::{mpsc, oneshot};
+use hugin_types::{ChannelId, ClientId};
+use std::sync::Arc;
+use tokio::sync::{broadcast, mpsc, oneshot};
 
 pub(crate) enum ControllerMsg {
     Join {
@@ -21,6 +22,11 @@ pub(crate) enum ControllerMsg {
     Local {
         cmd: Command,
         reply: oneshot::Sender<Result<(), String>>,
+    },
+    /// Asks for a channel's audio; `None` if there is no such channel.
+    Audio {
+        channel: ChannelId,
+        reply: oneshot::Sender<Option<broadcast::Receiver<Arc<AudioPacket>>>>,
     },
     Shutdown,
 }

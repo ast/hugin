@@ -22,8 +22,8 @@ pub struct SpectrumFrame {
 }
 
 impl SpectrumFrame {
-    pub const DB_FLOOR: f32 = -150.0;
-    pub const DB_STEP: f32 = 0.6;
+    pub const DB_FLOOR: f32 = -180.0;
+    pub const DB_STEP: f32 = 0.75;
     pub const NO_DATA: u8 = 0;
 
     const HEADER_LEN: usize = 24;
@@ -97,7 +97,7 @@ mod tests {
 
     #[test]
     fn quantisation_round_trips_within_half_a_step() {
-        for db in [-150.0, -149.7, -100.0, -33.3, -0.1, 0.0] {
+        for db in [-180.0, -179.7, -100.0, -33.3, -0.1, 0.0, 9.0] {
             let back = SpectrumFrame::dequantize(SpectrumFrame::quantize(db)).unwrap();
             assert!(
                 (back - db).abs() <= SpectrumFrame::DB_STEP / 2.0 + 1e-4,

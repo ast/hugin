@@ -13,7 +13,9 @@ pub struct SpectrumConfig {
 
 impl SpectrumConfig {
     pub const MIN_FFT_SIZE: u32 = 256;
-    pub const MAX_FFT_SIZE: u32 = 1 << 20;
+    /// 2.9 Hz per bin at 768 kS/s, a third of a second of signal per row.
+    pub const DEFAULT_FFT_SIZE: u32 = 1 << 18;
+    pub const MAX_FFT_SIZE: u32 = 1 << 22;
     pub const MAX_ROWS_PER_S: f32 = 200.0;
 
     pub fn validate(&self) -> Result<(), String> {
@@ -41,7 +43,7 @@ impl SpectrumConfig {
 impl Default for SpectrumConfig {
     fn default() -> Self {
         SpectrumConfig {
-            fft_size: 16384,
+            fft_size: Self::DEFAULT_FFT_SIZE,
             window: WindowKind::Hann,
             rows_per_s: 20.0,
         }

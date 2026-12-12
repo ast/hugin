@@ -1,24 +1,40 @@
-//! The Hugin GTK4 client: spectrum and waterfall of the engine's receiver.
+//! The Hugin GTK4 client: spectrum and waterfall of the engine's receiver,
+//! with one receive channel to listen on.
 
 mod colormap;
+mod decay;
 mod net;
 mod renderer;
+mod scales;
 mod view;
 
-use clap::Parser;
+use clap::{Parser, ValueEnum};
 use gtk::prelude::*;
-use gtk::{cairo, gdk, gio, glib};
+use gtk::{gdk, gio, glib};
+use hugin_client::{AudioOutput, AudioSink};
 use hugin_proto::{
-    ClientMsg, DeviceState, Endpoint, ServerMsg, SpectrumSource, StateChange, StreamSpec, Traces,
+    AudioCodec, ChannelConfig, ChannelState, ChannelStatus, ClientMsg, Command, DemodDesc,
+    Endpoint, EngineState, ServerMsg, SpectrumFrame, SpectrumSource, StateChange, StreamSpec,
+    Traces,
 };
-use net::UiEvent;
-use renderer::Renderer;
+use hugin_types::ChannelId;
+use net::{AUDIO_SUB, Playback, SPECTRUM_SUB, UiEvent};
+use renderer::{Marker, Renderer};
+use scales::{ScaleOverlay, Scales};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use tokio::sync::mpsc;
 use view::View;
 
-#[derive(Debug, Parser)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum Codec {
+    /// Uncompressed; for an engine on the same machine or network.
+    Pcm,
+    /// Compressed to 32 kbit/s; for an engine reached over the internet.
+    Opus,
+}
+
+#[derive(Debug, Clone, Parser)]
 #[command(version, about = "Hugin SDR client")]
 struct Args {
     /// Engine to connect to: unix:PATH or tcp:HOST:PORT. Defaults to the
@@ -35,72 +51,183 @@ struct Args {
     /// whole bandwidth.
     #[arg(long, value_name = "HZ")]
     span: Option<f64>,
-}
 
-/// Subscription id of the main spectrum display.
-const SPECTRUM_SUB: u32 = 1;
+    /// Frequency to tune the channel to at start, in Hz.
+    #[arg(long, value_name = "HZ")]
+    tune: Option<f64>,
+
+    /// Demodulator to select at start: am, usb, lsb or cw.
+    #[arg(long, value_name = "MODE")]
+    mode: Option<String>,
+
+    /// Volume at start, from 0 to 1.
+    #[arg(long, default_value_t = 0.5)]
+    volume: f64,
+
+    /// Do not open the sound card.
+    #[arg(long)]
+    no_audio: bool,
+
+    /// Audio coding. Defaults to pcm over a Unix socket and opus over TCP.
+    #[arg(long, value_enum)]
+    codec: Option<Codec>,
+}
 
 /// Share of the display height used by the spectrum plot; the rest is
 /// waterfall.
 const PLOT_FRACTION: f64 = 0.3;
 
-/// Levels shown as the weakest and strongest colour, in dBFS.
-const DB_RANGE: (f32, f32) = (-150.0, -20.0);
+/// Levels shown as the weakest and strongest colour before any spectrum
+/// has arrived, in dBFS.
+const INITIAL_DB_RANGE: (f32, f32) = (-150.0, -20.0);
+
+/// How far the display range moves towards the levels of each new row.
+const RANGE_TRACKING: f32 = 0.05;
 
 const MAX_FPS: u8 = 25;
 
+const OPUS_BITRATE: u32 = 32_000;
+
+/// FFT lengths offered in the control bar.
+const FFT_SIZES: [(&str, u32); 4] = [
+    ("FFT 16k", 1 << 14),
+    ("FFT 64k", 1 << 16),
+    ("FFT 256k", 1 << 18),
+    ("FFT 1M", 1 << 20),
+];
+
+/// Trace decay speeds offered in the control bar, in dB per second.
+const DECAYS: [(&str, Option<f32>); 4] = [
+    ("No decay", None),
+    ("Slow decay", Some(10.0)),
+    ("Medium decay", Some(30.0)),
+    ("Fast decay", Some(60.0)),
+];
+
+/// Tuning step of Shift+scroll, in Hz.
+const FINE_TUNE_HZ: f64 = 10.0;
+
+/// Tuning step of Ctrl+scroll, in Hz.
+const COARSE_TUNE_HZ: f64 = 1000.0;
+
+/// A press that moves less than this many pixels is a click, not a drag.
+const CLICK_SLOP: f64 = 4.0;
+
 struct Ui {
+    args: Args,
     to_engine: mpsc::UnboundedSender<ClientMsg>,
     area: gtk::GLArea,
-    scales: gtk::DrawingArea,
+    scales: ScaleOverlay,
     status: gtk::Label,
+    tuned: gtk::Label,
+    /// The receiver's centre frequency in MHz, editable.
+    center: gtk::Entry,
+    /// The centre frequency the display was last arranged around.
+    shown_center: Cell<Option<f64>>,
+    /// FFT length of the engine's spectrum.
+    fft: gtk::DropDown,
+    /// How fast the trace falls after a signal disappears.
+    decay: gtk::DropDown,
+    mode: gtk::DropDown,
+    mode_names: gtk::StringList,
+    /// Keeps the sound card open.
+    _audio: Option<AudioOutput>,
+    sink: Option<AudioSink>,
+    codec: AudioCodec,
     renderer: RefCell<Option<Renderer>>,
     view: Cell<Option<View>>,
-    device: RefCell<Option<DeviceState>>,
-    subscribed: Cell<bool>,
+    /// Levels shown as the weakest and strongest colour, in dBFS. Follows
+    /// the band's noise floor and its strongest signals.
+    db_range: Cell<(f32, f32)>,
+    /// Mirror of the engine's state.
+    state: RefCell<EngineState>,
+    demods: RefCell<Vec<DemodDesc>>,
+    /// The channel this window tunes and listens to.
+    selected: Cell<Option<ChannelId>>,
+    /// A channel has been asked for and not yet announced.
+    creating: Cell<bool>,
+    /// A selector is being set from engine state, not by the user.
+    syncing_mode: Cell<bool>,
+    spectrum_subscribed: Cell<bool>,
+    next_req: Cell<u32>,
     /// Pointer position over the display, in widget coordinates.
     pointer: Cell<Option<(f64, f64)>>,
-    /// The view when the current drag began.
-    drag_from: Cell<Option<View>>,
-    /// Shown in the status bar instead of the device, when not empty.
-    notice: RefCell<String>,
-    /// Centre and span asked for on the command line.
-    initial: (Option<f64>, Option<f64>),
+    /// The view and pointer position when the current press began.
+    press: Cell<Option<(View, f64)>>,
+    /// Scrolling not yet turned into tuning steps; touchpads scroll in
+    /// fractions of a notch.
+    tune_scroll: Cell<f64>,
+    /// A problem that stops the display from working; shown in the status
+    /// bar until the program is restarted.
+    fault: RefCell<String>,
+    /// The engine's refusal of the last command, until one succeeds.
+    refusal: RefCell<String>,
 }
 
 impl Ui {
+    fn send(&self, cmd: Command) {
+        let req = self.next_req.get();
+        self.next_req.set(req.wrapping_add(1));
+        let _ = self.to_engine.send(ClientMsg::Cmd { req, cmd });
+    }
+
     /// Widest span the view may be zoomed out to.
     fn max_span(&self) -> f64 {
-        self.device
+        self.state
             .borrow()
+            .device
             .as_ref()
             .map_or(10e6, |device| device.sample_rate * 2.0)
     }
 
+    fn channel(&self) -> Option<ChannelState> {
+        let selected = self.selected.get()?;
+        self.state
+            .borrow()
+            .channels
+            .iter()
+            .find(|channel| channel.id == selected)
+            .cloned()
+    }
+
     fn set_view(&self, view: View) {
         self.view.set(Some(view));
-        self.subscribe();
+        self.subscribe_spectrum();
         self.area.queue_render();
-        self.scales.queue_draw();
+        self.update_scales();
     }
 
     /// Asks the engine for the spectrum of the current view, one bin per
     /// device pixel.
-    fn subscribe(&self) {
+    fn subscribe_spectrum(&self) {
         let Some(view) = self.view.get() else { return };
         let pixels = self.area.width() * self.area.scale_factor();
         if pixels <= 0 {
             return;
         }
+        // One bin per pixel, but never more bins than the engine's FFT has
+        // across the view: when zoomed in that far the trace is drawn
+        // through the real data points, not through copies of them.
+        let resolved = {
+            let state = self.state.borrow();
+            state.device.as_ref().map_or(f64::MAX, |device| {
+                view.span_hz / (device.sample_rate / state.spectrum.fft_size as f64)
+            })
+        };
+        let bins = (pixels as f64)
+            .min(resolved.ceil())
+            .clamp(16.0, renderer::TEX_WIDTH as f64);
         let spec = StreamSpec::Spectrum {
             source: SpectrumSource::Wideband,
             f_lo: view.f_lo(),
             f_hi: view.f_hi(),
-            bins: pixels.clamp(16, renderer::TEX_WIDTH as i32) as u16,
+            bins: bins as u16,
             max_fps: MAX_FPS,
+            // The peak of everything in each column, so that a narrow
+            // signal is never lost between pixels.
             traces: Traces::MAX,
         };
-        let msg = if self.subscribed.replace(true) {
+        let msg = if self.spectrum_subscribed.replace(true) {
             ClientMsg::UpdateSub {
                 sub: SPECTRUM_SUB,
                 spec,
@@ -114,62 +241,279 @@ impl Ui {
         let _ = self.to_engine.send(msg);
     }
 
-    fn set_device(&self, device: Option<DeviceState>) {
-        if self.view.get().is_none()
-            && let Some(device) = &device
-        {
-            let center = self.initial.0.unwrap_or(device.center_hz);
-            let span = self.initial.1.unwrap_or(device.sample_rate);
-            let mut view = View::new(center, device.sample_rate);
-            view.zoom(0.5, span / device.sample_rate, device.sample_rate * 2.0);
-            self.view.set(Some(view));
+    /// The first view: the receiver's whole band, or what the command line
+    /// asked for.
+    fn init_view(&self) {
+        if self.view.get().is_some() {
+            return;
         }
-        *self.device.borrow_mut() = device;
-        self.subscribe();
-        self.update_status();
-        self.scales.queue_draw();
+        let Some((center, rate)) = self
+            .state
+            .borrow()
+            .device
+            .as_ref()
+            .map(|device| (device.center_hz, device.sample_rate))
+        else {
+            return;
+        };
+        let mut view = View::new(self.args.center.unwrap_or(center), rate);
+        if let Some(span) = self.args.span.filter(|span| *span > 0.0) {
+            view.zoom(0.5, span / rate, rate * 2.0);
+        }
+        self.view.set(Some(view));
+        self.subscribe_spectrum();
     }
 
-    fn update_status(&self) {
-        let notice = self.notice.borrow();
-        let text = if !notice.is_empty() {
-            notice.clone()
+    /// Keeps the display on the receiver's band when the receiver is
+    /// retuned, by this window or by anyone else.
+    fn follow_retune(&self) {
+        let Some(center) = self
+            .state
+            .borrow()
+            .device
+            .as_ref()
+            .map(|device| device.center_hz)
+        else {
+            return;
+        };
+        let previous = self.shown_center.replace(Some(center));
+        if previous == Some(center) {
+            return;
+        }
+        self.center.set_text(&format!("{:.6}", center / 1e6));
+        // Move the view by as much as the band moved, keeping the zoom.
+        if let (Some(previous), Some(mut view)) = (previous, self.view.get()) {
+            view.center_hz += center - previous;
+            self.set_view(view);
+        }
+    }
+
+    /// Retunes the receiver to what was typed into the centre field.
+    fn on_center_entered(&self) {
+        let text = self.center.text().trim().replace(',', ".");
+        match text.parse::<f64>() {
+            Ok(mhz) if mhz.is_finite() && mhz >= 0.0 => self.send(Command::SetCenter(mhz * 1e6)),
+            _ => {
+                *self.refusal.borrow_mut() = format!("'{text}' is not a frequency in MHz");
+                self.refresh();
+            }
+        }
+    }
+
+    /// The demodulator chosen in the mode selector.
+    fn chosen_demod(&self) -> Option<String> {
+        self.demods
+            .borrow()
+            .get(self.mode.selected() as usize)
+            .map(|demod| demod.id.clone())
+    }
+
+    /// Moves the channel to `freq_hz`, creating it on first use.
+    fn tune(&self, freq_hz: f64) {
+        match self.selected.get() {
+            Some(id) => {
+                // Move the marker at once; the engine's answer confirms it.
+                if let Some(channel) = self
+                    .state
+                    .borrow_mut()
+                    .channels
+                    .iter_mut()
+                    .find(|channel| channel.id == id)
+                {
+                    channel.freq_hz = freq_hz;
+                }
+                self.send(Command::SetChannelFreq(id, freq_hz));
+                self.refresh();
+            }
+            None => {
+                let Some(demod) = self.chosen_demod() else {
+                    return;
+                };
+                if !self.creating.replace(true) {
+                    self.send(Command::CreateChannel(ChannelConfig { freq_hz, demod }));
+                }
+            }
+        }
+    }
+
+    /// Makes `id` the channel this window tunes and listens to.
+    fn select(&self, id: ChannelId) {
+        self.selected.set(Some(id));
+        self.creating.set(false);
+        if self.sink.is_some() {
+            let spec = StreamSpec::Audio {
+                channel: id,
+                codec: self.codec,
+            };
+            let _ = self.to_engine.send(ClientMsg::Subscribe {
+                sub: AUDIO_SUB,
+                spec,
+            });
+        }
+    }
+
+    /// Brings the selection in line with the channels that exist.
+    fn reconcile_selection(&self) {
+        let (exists, first) = {
+            let state = self.state.borrow();
+            let exists = self
+                .selected
+                .get()
+                .is_some_and(|id| state.channels.iter().any(|c| c.id == id));
+            (exists, state.channels.first().map(|channel| channel.id))
+        };
+        if exists {
+            return;
+        }
+        if self.selected.take().is_some() {
+            let _ = self
+                .to_engine
+                .send(ClientMsg::Unsubscribe { sub: AUDIO_SUB });
+        }
+        if let Some(id) = first {
+            self.select(id);
+        }
+    }
+
+    /// Redraws everything that shows engine state.
+    fn refresh(&self) {
+        let channel = self.channel();
+
+        // The mode selector follows the channel, without that counting as
+        // the user choosing a mode.
+        if let Some(channel) = &channel
+            && let Some(index) = self
+                .demods
+                .borrow()
+                .iter()
+                .position(|demod| demod.id == channel.demod)
+            && self.mode.selected() != index as u32
+        {
+            self.syncing_mode.set(true);
+            self.mode.set_selected(index as u32);
+            self.syncing_mode.set(false);
+        }
+
+        let fft_size = self.state.borrow().spectrum.fft_size;
+        if let Some(index) = FFT_SIZES.iter().position(|&(_, size)| size == fft_size)
+            && self.fft.selected() != index as u32
+        {
+            self.syncing_mode.set(true);
+            self.fft.set_selected(index as u32);
+            self.syncing_mode.set(false);
+        }
+        // Channel markers are part of the GL picture.
+        self.area.queue_render();
+
+        self.tuned.set_text(&match &channel {
+            Some(channel) => format_hz(channel.freq_hz, 1.0),
+            None => "click the spectrum to tune".to_string(),
+        });
+
+        let fault = self.fault.borrow();
+        let refusal = self.refusal.borrow();
+        let state = self.state.borrow();
+        let text = if !fault.is_empty() {
+            fault.clone()
+        } else if !refusal.is_empty() {
+            format!("The engine refused: {refusal}")
         } else {
-            match self.device.borrow().as_ref() {
+            match state.device.as_ref() {
                 None => {
                     "No receiver is open. Start one with: hugin-ctl open sim && hugin-ctl start"
                         .to_string()
                 }
-                Some(device) => format!(
-                    "{}  ·  centre {}  ·  {} kS/s  ·  {}",
-                    device.label,
-                    format_hz(device.center_hz, 1000.0),
-                    device.sample_rate / 1e3,
-                    if device.streaming {
-                        "streaming"
-                    } else {
-                        "stopped"
-                    },
-                ),
+                Some(device) => {
+                    let mut text = format!(
+                        "{}  ·  centre {}  ·  {} kS/s  ·  {}",
+                        device.label,
+                        format_hz(device.center_hz, 1000.0),
+                        device.sample_rate / 1e3,
+                        if device.streaming {
+                            "streaming"
+                        } else {
+                            "stopped"
+                        },
+                    );
+                    if channel
+                        .as_ref()
+                        .is_some_and(|c| c.status == ChannelStatus::OutOfBand)
+                    {
+                        text.push_str("  ·  the channel is outside the receiver's band");
+                    }
+                    if self.sink.is_none() && !self.args.no_audio {
+                        text.push_str("  ·  no audio output");
+                    }
+                    text
+                }
             }
         };
         self.status.set_text(&text);
+        self.update_scales();
     }
 
     fn on_event(&self, event: UiEvent) {
         match event {
-            UiEvent::Connected(welcome) => self.set_device(welcome.snapshot.device),
-            UiEvent::Msg(ServerMsg::State {
-                change: StateChange::Device(device),
-                ..
-            }) => self.set_device(device),
+            UiEvent::Connected(welcome) => {
+                *self.state.borrow_mut() = welcome.snapshot;
+                for demod in &welcome.demods {
+                    self.mode_names.append(&demod.name);
+                }
+                *self.demods.borrow_mut() = welcome.demods;
+
+                // Mode from the command line, else upper sideband.
+                let wanted = self.args.mode.as_deref().unwrap_or("usb");
+                let index = self
+                    .demods
+                    .borrow()
+                    .iter()
+                    .position(|demod| demod.name.eq_ignore_ascii_case(wanted));
+                self.syncing_mode.set(true);
+                self.mode.set_selected(index.unwrap_or(0) as u32);
+                self.syncing_mode.set(false);
+
+                self.init_view();
+                self.follow_retune();
+                self.reconcile_selection();
+                if let Some(freq) = self.args.tune {
+                    if let (Some(id), Some(demod), Some(_)) =
+                        (self.selected.get(), self.chosen_demod(), &self.args.mode)
+                    {
+                        self.send(Command::SetChannelDemod(id, demod));
+                    }
+                    self.tune(freq);
+                }
+                self.refresh();
+            }
+            UiEvent::Msg(ServerMsg::State { change, .. }) => {
+                let about_spectrum = matches!(change, StateChange::Spectrum(_));
+                let about_channels =
+                    !matches!(change, StateChange::Device(_) | StateChange::Spectrum(_));
+                change.apply(&mut self.state.borrow_mut());
+                if about_channels {
+                    self.reconcile_selection();
+                }
+                self.init_view();
+                self.follow_retune();
+                // The number of bins worth asking for depends on the FFT.
+                if about_spectrum {
+                    self.subscribe_spectrum();
+                }
+                self.refresh();
+            }
+            UiEvent::Msg(ServerMsg::CmdResult { result, .. }) => {
+                if result.is_err() {
+                    self.creating.set(false);
+                }
+                *self.refusal.borrow_mut() = result.err().unwrap_or_default();
+                self.refresh();
+            }
             UiEvent::Msg(ServerMsg::SubResult {
                 result: Err(reason),
                 ..
             }) => {
-                *self.notice.borrow_mut() =
-                    format!("The engine refused the spectrum request: {reason}");
-                self.update_status();
+                *self.refusal.borrow_mut() = reason;
+                self.refresh();
             }
             UiEvent::Msg(_) => {}
             UiEvent::Spectrum(header, frame) => {
@@ -182,11 +526,20 @@ impl Ui {
                 {
                     renderer.push_row(&frame);
                     self.area.queue_render();
+                    if let Some(wanted) = level_range(frame.trace(0)) {
+                        let (low, high) = self.db_range.get();
+                        let range = (
+                            low + (wanted.0 - low) * RANGE_TRACKING,
+                            high + (wanted.1 - high) * RANGE_TRACKING,
+                        );
+                        self.db_range.set(range);
+                        self.update_scales();
+                    }
                 }
             }
             UiEvent::Disconnected(reason) => {
-                *self.notice.borrow_mut() = format!("Not connected to the engine: {reason}");
-                self.update_status();
+                *self.fault.borrow_mut() = format!("Not connected to the engine: {reason}");
+                self.refresh();
             }
         }
     }
@@ -194,15 +547,18 @@ impl Ui {
     fn on_realize(&self) {
         self.area.make_current();
         if let Some(error) = self.area.error() {
-            *self.notice.borrow_mut() = format!("OpenGL is not available: {error}");
-            self.update_status();
+            *self.fault.borrow_mut() = format!("OpenGL is not available: {error}");
+            self.refresh();
             return;
         }
         match load_gl().and_then(Renderer::new) {
-            Ok(renderer) => *self.renderer.borrow_mut() = Some(renderer),
+            Ok(mut renderer) => {
+                renderer.set_decay(DECAYS[self.decay.selected() as usize % DECAYS.len()].1);
+                *self.renderer.borrow_mut() = Some(renderer);
+            }
             Err(reason) => {
-                *self.notice.borrow_mut() = format!("Could not set up OpenGL drawing: {reason}");
-                self.update_status();
+                *self.fault.borrow_mut() = format!("Could not set up OpenGL drawing: {reason}");
+                self.refresh();
             }
         }
     }
@@ -213,74 +569,68 @@ impl Ui {
         if let Some(renderer) = self.renderer.borrow_mut().as_mut() {
             let view = self.view.get().unwrap_or(View::new(0.0, 1.0));
             let plot_height = (height as f64 * PLOT_FRACTION) as f32;
-            renderer.draw(view, width, height, plot_height, DB_RANGE);
+            let markers: Vec<Marker> = self
+                .state
+                .borrow()
+                .channels
+                .iter()
+                .take(renderer::MAX_MARKERS)
+                .map(|channel| Marker {
+                    low_hz: channel.freq_hz + channel.passband.0 as f64,
+                    high_hz: channel.freq_hz + channel.passband.1 as f64,
+                    center_hz: channel.freq_hz,
+                    selected: self.selected.get() == Some(channel.id),
+                })
+                .collect();
+            renderer.draw(
+                view,
+                width,
+                height,
+                plot_height,
+                self.db_range.get(),
+                &markers,
+            );
         }
     }
 
-    /// Draws the frequency and level scales and the pointer read-out over
-    /// the GL display.
-    fn draw_scales(&self, cr: &cairo::Context, width: f64, height: f64) {
+    /// Hands the overlay what it should show. Cheap to call: the overlay
+    /// only redraws if something on it changed.
+    fn update_scales(&self) {
+        let (low, high) = self.db_range.get();
+        self.scales.set(Scales {
+            view: self.view.get(),
+            // Whole decibels: the slow drift of the automatic level range
+            // should not redraw the labels on every frame.
+            db_range: (low.round() as i32, high.round() as i32),
+            plot_fraction: PLOT_FRACTION,
+            pointer_x: self.pointer.get().map(|(x, _)| x),
+        });
+    }
+
+    /// Tunes the channel by scrolling: one step per wheel notch, landing on
+    /// multiples of the step.
+    fn on_tune_scroll(&self, delta: f64, step_hz: f64) {
+        let Some(channel) = self.channel() else {
+            return;
+        };
+        let pending = self.tune_scroll.get() + delta;
+        let notches = pending.trunc();
+        self.tune_scroll.set(pending - notches);
+        if notches != 0.0 {
+            // Scrolling up gives negative deltas and raises the frequency.
+            self.tune(tune_step(channel.freq_hz, -notches as i32, step_hz));
+        }
+    }
+
+    /// A click on the display tunes the channel there.
+    fn on_click(&self, x: f64) {
         let Some(view) = self.view.get() else { return };
-        let plot_height = (height * PLOT_FRACTION).floor();
-        cr.set_font_size(11.0);
-        cr.set_line_width(1.0);
-
-        // Frequency grid: a round step that gives about eight divisions.
-        let step = nice_step(view.span_hz / 8.0);
-        let mut freq = (view.f_lo() / step).ceil() * step;
-        while freq < view.f_hi() {
-            let x = ((freq - view.f_lo()) / view.span_hz * width).round() + 0.5;
-            cr.set_source_rgba(1.0, 1.0, 1.0, 0.10);
-            cr.move_to(x, 0.0);
-            cr.line_to(x, plot_height);
-            let _ = cr.stroke();
-            // At the top, clear of the noise floor at the bottom of the plot.
-            cr.set_source_rgba(1.0, 1.0, 1.0, 0.75);
-            cr.move_to(x + 4.0, 12.0);
-            let _ = cr.show_text(&format_hz(freq, step));
-            freq += step;
-        }
-
-        // Level grid every 20 dB.
-        let (db_min, db_max) = (DB_RANGE.0 as f64, DB_RANGE.1 as f64);
-        let mut db = (db_max / 20.0).floor() * 20.0;
-        while db > db_min {
-            let y = ((db_max - db) / (db_max - db_min) * plot_height).round() + 0.5;
-            cr.set_source_rgba(1.0, 1.0, 1.0, 0.10);
-            cr.move_to(0.0, y);
-            cr.line_to(width, y);
-            let _ = cr.stroke();
-            // Below the frequency labels.
-            if y > 30.0 {
-                cr.set_source_rgba(1.0, 1.0, 1.0, 0.55);
-                cr.move_to(4.0, y - 3.0);
-                let _ = cr.show_text(&format!("{db:.0} dBFS"));
-            }
-            db -= 20.0;
-        }
-
-        // Edge between plot and waterfall.
-        cr.set_source_rgba(1.0, 1.0, 1.0, 0.25);
-        cr.move_to(0.0, plot_height + 0.5);
-        cr.line_to(width, plot_height + 0.5);
-        let _ = cr.stroke();
-
-        if let Some((x, _)) = self.pointer.get() {
-            cr.set_source_rgba(1.0, 0.85, 0.3, 0.6);
-            cr.move_to(x.round() + 0.5, 0.0);
-            cr.line_to(x.round() + 0.5, height);
-            let _ = cr.stroke();
-
-            let label = format_hz(view.freq_at(x / width), view.span_hz / width);
-            let label_x = if x > width - 130.0 {
-                x - 125.0
-            } else {
-                x + 6.0
-            };
-            cr.set_source_rgba(1.0, 0.9, 0.5, 1.0);
-            cr.move_to(label_x, 27.0);
-            let _ = cr.show_text(&label);
-        }
+        let width = self.area.width().max(1) as f64;
+        // Round to the finest step a pixel can point at.
+        let step = 10f64
+            .powf((view.span_hz / width).log10().floor())
+            .clamp(1.0, 1000.0);
+        self.tune((view.freq_at(x / width) / step).round() * step);
     }
 }
 
@@ -298,6 +648,56 @@ fn nice_step(raw: f64) -> f64 {
 fn format_hz(freq_hz: f64, resolution_hz: f64) -> String {
     let decimals = (6.0 - resolution_hz.max(1.0).log10().floor()).clamp(0.0, 6.0) as usize;
     format!("{:.*} MHz", decimals, freq_hz / 1e6)
+}
+
+/// The display range that suits a row of quantised levels: from a little
+/// under the noise floor to a little over the strongest signal, and at
+/// least 60 dB wide. `None` if the row holds no data.
+fn level_range(levels: &[u8]) -> Option<(f32, f32)> {
+    let mut histogram = [0usize; 256];
+    for &level in levels {
+        histogram[level as usize] += 1;
+    }
+    let total: usize = histogram[1..].iter().sum();
+    if total == 0 {
+        return None;
+    }
+    // The level a fifth of the bins lie below: noise, unless the band is
+    // packed with signals.
+    let mut below = 0;
+    let floor = (1..=255u8).find(|&level| {
+        below += histogram[level as usize];
+        below * 5 >= total
+    })?;
+    let peak = (1..=255u8)
+        .rev()
+        .find(|&level| histogram[level as usize] > 0)?;
+    let low = SpectrumFrame::dequantize(floor)? - 10.0;
+    let high = (SpectrumFrame::dequantize(peak)? + 10.0).max(low + 60.0);
+    Some((low, high))
+}
+
+/// The frequency `steps` steps from `freq_hz` on the grid of multiples of
+/// `step_hz`. From between two grid points the first step goes to the next
+/// grid point in that direction.
+fn tune_step(freq_hz: f64, steps: i32, step_hz: f64) -> f64 {
+    let position = freq_hz / step_hz;
+    let on_grid = (position - position.round()).abs() < 1e-6;
+    let start = if on_grid {
+        position.round()
+    } else if steps > 0 {
+        position.floor()
+    } else {
+        position.ceil()
+    };
+    (start + steps as f64) * step_hz
+}
+
+/// Gain for a volume control position from 0 to 1. Squared, because
+/// loudness is not heard linearly; unity gain sits at about 0.7.
+fn volume_gain(position: f64) -> f32 {
+    let position = position.clamp(0.0, 1.0);
+    (2.0 * position * position) as f32
 }
 
 /// Makes the current GL context usable through `glow`.
@@ -342,20 +742,70 @@ fn prefer_dark() {
     }
 }
 
-fn build(app: &gtk::Application, endpoint: Endpoint, initial: (Option<f64>, Option<f64>)) {
+fn build(app: &gtk::Application, args: Args) {
     prefer_dark();
+    let endpoint = args.connect.clone().unwrap_or_else(Endpoint::default_unix);
 
     let area = gtk::GLArea::new();
     area.set_allowed_apis(gdk::GLAPI::GL | gdk::GLAPI::GLES);
     area.set_hexpand(true);
     area.set_vexpand(true);
 
-    let scales = gtk::DrawingArea::new();
+    let scales = ScaleOverlay::new();
     scales.set_can_target(false);
 
     let display = gtk::Overlay::new();
     display.set_child(Some(&area));
     display.add_overlay(&scales);
+
+    // Controls above the display.
+    let tuned = gtk::Label::new(None);
+    tuned.set_xalign(0.0);
+    tuned.set_hexpand(true);
+    tuned.add_css_class("title-2");
+    tuned.add_css_class("numeric");
+
+    let mode_names = gtk::StringList::new(&[]);
+    let mode = gtk::DropDown::new(Some(mode_names.clone()), gtk::Expression::NONE);
+    mode.set_tooltip_text(Some("Demodulator"));
+
+    let volume = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, 1.0, 0.01);
+    volume.set_value(args.volume.clamp(0.0, 1.0));
+    volume.set_draw_value(false);
+    volume.set_width_request(160);
+    volume.set_tooltip_text(Some("Volume"));
+
+    let controls = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    controls.set_margin_start(8);
+    controls.set_margin_end(8);
+    controls.set_margin_top(6);
+    controls.set_margin_bottom(6);
+    let center = gtk::Entry::new();
+    center.set_width_chars(11);
+    center.set_max_width_chars(11);
+    center.set_input_purpose(gtk::InputPurpose::Number);
+    center.set_tooltip_text(Some(
+        "Receiver centre frequency in MHz; press Enter to retune",
+    ));
+
+    controls.append(&tuned);
+    controls.append(&gtk::Label::new(Some("Centre")));
+    controls.append(&center);
+    controls.append(&gtk::Label::new(Some("MHz")));
+    let fft = gtk::DropDown::from_strings(&FFT_SIZES.map(|(label, _)| label));
+    fft.set_selected(2);
+    fft.set_tooltip_text(Some(
+        "FFT length: longer shows finer frequency detail but blurs short signals in time",
+    ));
+    let decay = gtk::DropDown::from_strings(&DECAYS.map(|(label, _)| label));
+    decay.set_selected(2);
+    decay.set_tooltip_text(Some("How fast the trace falls after a signal disappears"));
+
+    controls.append(&fft);
+    controls.append(&decay);
+    controls.append(&mode);
+    controls.append(&gtk::Label::new(Some("Volume")));
+    controls.append(&volume);
 
     let status = gtk::Label::new(Some("Connecting to the engine…"));
     status.set_xalign(0.0);
@@ -366,23 +816,66 @@ fn build(app: &gtk::Application, endpoint: Endpoint, initial: (Option<f64>, Opti
     status.set_ellipsize(gtk::pango::EllipsizeMode::End);
 
     let layout = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    layout.append(&controls);
     layout.append(&display);
     layout.append(&status);
 
-    let (to_engine, ui_events) = net::spawn(endpoint);
+    // Sound card, unless told otherwise. Without one the display still works.
+    let codec = match args.codec {
+        Some(Codec::Pcm) => AudioCodec::Pcm16,
+        Some(Codec::Opus) => AudioCodec::Opus {
+            bitrate: OPUS_BITRATE,
+        },
+        None if matches!(endpoint, Endpoint::Tcp(_)) => AudioCodec::Opus {
+            bitrate: OPUS_BITRATE,
+        },
+        None => AudioCodec::Pcm16,
+    };
+    let audio = if args.no_audio {
+        None
+    } else {
+        AudioOutput::open()
+            .inspect_err(|reason| eprintln!("hugin-gtk: no audio output: {reason}"))
+            .ok()
+    };
+    let sink = audio.as_ref().map(AudioOutput::sink);
+    if let Some(sink) = &sink {
+        sink.set_volume(volume_gain(args.volume));
+    }
+
+    let playback = sink.clone().map(|sink| Playback { sink, codec });
+    let (to_engine, ui_events) = net::spawn(endpoint, playback);
     let ui = Rc::new(Ui {
+        args,
         to_engine,
         area: area.clone(),
         scales: scales.clone(),
         status,
+        tuned,
+        center: center.clone(),
+        shown_center: Cell::new(None),
+        fft: fft.clone(),
+        decay: decay.clone(),
+        mode: mode.clone(),
+        mode_names,
+        _audio: audio,
+        sink,
+        codec,
         renderer: RefCell::new(None),
         view: Cell::new(None),
-        device: RefCell::new(None),
-        subscribed: Cell::new(false),
+        db_range: Cell::new(INITIAL_DB_RANGE),
+        state: RefCell::new(EngineState::default()),
+        demods: RefCell::new(Vec::new()),
+        selected: Cell::new(None),
+        creating: Cell::new(false),
+        syncing_mode: Cell::new(false),
+        spectrum_subscribed: Cell::new(false),
+        next_req: Cell::new(1),
         pointer: Cell::new(None),
-        drag_from: Cell::new(None),
-        notice: RefCell::new(String::new()),
-        initial,
+        press: Cell::new(None),
+        tune_scroll: Cell::new(0.0),
+        fault: RefCell::new(String::new()),
+        refusal: RefCell::new(String::new()),
     });
 
     area.connect_realize(glib::clone!(
@@ -411,45 +904,121 @@ fn build(app: &gtk::Application, endpoint: Endpoint, initial: (Option<f64>, Opti
     area.connect_resize(glib::clone!(
         #[strong]
         ui,
-        move |_, _, _| ui.subscribe()
-    ));
-    scales.set_draw_func(glib::clone!(
-        #[strong]
-        ui,
-        move |_, cr, width, height| ui.draw_scales(cr, width as f64, height as f64)
+        move |_, _, _| ui.subscribe_spectrum()
     ));
 
-    // Scroll to zoom around the pointer.
-    let scroll = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
+    center.connect_activate(glib::clone!(
+        #[strong]
+        ui,
+        move |_| ui.on_center_entered()
+    ));
+    fft.connect_selected_notify(glib::clone!(
+        #[strong]
+        ui,
+        move |fft| {
+            if ui.syncing_mode.get() {
+                return;
+            }
+            let current = ui.state.borrow().spectrum;
+            let fft_size = FFT_SIZES[fft.selected() as usize % FFT_SIZES.len()].1;
+            ui.send(Command::SetSpectrum(hugin_proto::SpectrumConfig {
+                fft_size,
+                ..current
+            }));
+        }
+    ));
+    decay.connect_selected_notify(glib::clone!(
+        #[strong]
+        ui,
+        move |decay| {
+            if let Some(renderer) = ui.renderer.borrow_mut().as_mut() {
+                renderer.set_decay(DECAYS[decay.selected() as usize % DECAYS.len()].1);
+            }
+        }
+    ));
+    mode.connect_selected_notify(glib::clone!(
+        #[strong]
+        ui,
+        move |_| {
+            if ui.syncing_mode.get() {
+                return;
+            }
+            if let (Some(id), Some(demod)) = (ui.selected.get(), ui.chosen_demod()) {
+                ui.send(Command::SetChannelDemod(id, demod));
+            }
+        }
+    ));
+    volume.connect_value_changed(glib::clone!(
+        #[strong]
+        ui,
+        move |volume| {
+            if let Some(sink) = &ui.sink {
+                sink.set_volume(volume_gain(volume.value()));
+            }
+        }
+    ));
+
+    // Scroll zooms around the pointer. With Shift it tunes the channel in
+    // fine steps, with Ctrl in coarse ones; wheel up is up in frequency.
+    let scroll = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::BOTH_AXES);
     scroll.connect_scroll(glib::clone!(
         #[strong]
         ui,
-        move |_, _, dy| {
-            if let Some(mut view) = ui.view.get() {
-                let width = ui.area.width().max(1) as f64;
-                let x = ui.pointer.get().map_or(0.5, |(x, _)| x / width);
-                view.zoom(x, 1.25f64.powf(dy), ui.max_span());
-                ui.set_view(view);
+        move |scroll, dx, dy| {
+            let modifiers = scroll.current_event_state();
+            let step = if modifiers.contains(gdk::ModifierType::CONTROL_MASK) {
+                Some(COARSE_TUNE_HZ)
+            } else if modifiers.contains(gdk::ModifierType::SHIFT_MASK) {
+                Some(FINE_TUNE_HZ)
+            } else {
+                None
+            };
+            match step {
+                // Some systems turn Shift+wheel into sideways scrolling.
+                Some(step) => ui.on_tune_scroll(if dy != 0.0 { dy } else { dx }, step),
+                None => {
+                    if let Some(mut view) = ui.view.get() {
+                        let width = ui.area.width().max(1) as f64;
+                        let x = ui.pointer.get().map_or(0.5, |(x, _)| x / width);
+                        view.zoom(x, 1.25f64.powf(dy), ui.max_span());
+                        ui.set_view(view);
+                    }
+                }
             }
             glib::Propagation::Stop
         }
     ));
     display.add_controller(scroll);
 
-    // Drag to pan.
+    // Drag to pan; a press without movement is a click, which tunes.
     let drag = gtk::GestureDrag::new();
     drag.connect_drag_begin(glib::clone!(
         #[strong]
         ui,
-        move |_, _, _| ui.drag_from.set(ui.view.get())
+        move |_, x, _| ui.press.set(ui.view.get().map(|view| (view, x)))
     ));
     drag.connect_drag_update(glib::clone!(
         #[strong]
         ui,
-        move |_, dx, _| {
-            if let Some(mut view) = ui.drag_from.get() {
+        move |_, dx, dy| {
+            if dx.abs() < CLICK_SLOP && dy.abs() < CLICK_SLOP {
+                return;
+            }
+            if let Some((mut view, _)) = ui.press.get() {
                 view.pan(dx / ui.area.width().max(1) as f64);
                 ui.set_view(view);
+            }
+        }
+    ));
+    drag.connect_drag_end(glib::clone!(
+        #[strong]
+        ui,
+        move |_, dx, dy| {
+            if dx.abs() < CLICK_SLOP
+                && dy.abs() < CLICK_SLOP
+                && let Some((_, x)) = ui.press.take()
+            {
+                ui.on_click(x);
             }
         }
     ));
@@ -461,7 +1030,7 @@ fn build(app: &gtk::Application, endpoint: Endpoint, initial: (Option<f64>, Opti
         ui,
         move |_, x, y| {
             ui.pointer.set(Some((x, y)));
-            ui.scales.queue_draw();
+            ui.update_scales();
         }
     ));
     motion.connect_leave(glib::clone!(
@@ -469,7 +1038,7 @@ fn build(app: &gtk::Application, endpoint: Endpoint, initial: (Option<f64>, Opti
         ui,
         move |_| {
             ui.pointer.set(None);
-            ui.scales.queue_draw();
+            ui.update_scales();
         }
     ));
     display.add_controller(motion);
@@ -496,14 +1065,11 @@ fn build(app: &gtk::Application, endpoint: Endpoint, initial: (Option<f64>, Opti
 
 fn main() -> glib::ExitCode {
     let args = Args::parse();
-    let endpoint = args.connect.unwrap_or_else(Endpoint::default_unix);
-
     let app = gtk::Application::builder()
         .application_id("se.hugin.Gtk")
         .flags(gio::ApplicationFlags::NON_UNIQUE)
         .build();
-    let initial = (args.center, args.span.filter(|span| *span > 0.0));
-    app.connect_activate(move |app| build(app, endpoint.clone(), initial));
+    app.connect_activate(move |app| build(app, args.clone()));
     // The command line has been handled above; GTK gets none of it.
     app.run_with_args::<&str>(&[])
 }
@@ -526,5 +1092,48 @@ mod tests {
         assert_eq!(format_hz(7_123_456.0, 1000.0), "7.123 MHz");
         assert_eq!(format_hz(7_123_456.0, 1.0), "7.123456 MHz");
         assert_eq!(format_hz(14_000_000.0, 5e6), "14 MHz");
+    }
+
+    #[test]
+    fn level_range_follows_floor_and_peak() {
+        // Noise at -100 dBFS with one signal at -30 dBFS.
+        let mut row = vec![SpectrumFrame::quantize(-100.0); 1000];
+        row[500] = SpectrumFrame::quantize(-30.0);
+        let (low, high) = level_range(&row).unwrap();
+        assert!(
+            (low + 110.0).abs() < 1.0 && (high + 20.0).abs() < 1.0,
+            "{low}..{high}"
+        );
+
+        // A quiet band still gets a usable span.
+        let quiet = vec![SpectrumFrame::quantize(-100.0); 1000];
+        let (low, high) = level_range(&quiet).unwrap();
+        assert!((high - low - 60.0).abs() < 0.01);
+
+        // Bins outside the receiver's band are ignored.
+        assert_eq!(level_range(&[0; 100]), None);
+        let mut edge = vec![0u8; 500];
+        edge.extend(quiet);
+        assert_eq!(level_range(&edge).map(|r| r.0.round()), Some(-110.0));
+    }
+
+    #[test]
+    fn tuning_steps_land_on_the_grid() {
+        assert_eq!(tune_step(7_200_000.0, 1, 10.0), 7_200_010.0);
+        assert_eq!(tune_step(7_200_000.0, -3, 10.0), 7_199_970.0);
+        assert_eq!(tune_step(7_200_000.0, 2, 1000.0), 7_202_000.0);
+        // From off the grid, the first step only goes as far as the grid.
+        assert_eq!(tune_step(7_200_437.0, 1, 1000.0), 7_201_000.0);
+        assert_eq!(tune_step(7_200_437.0, -1, 1000.0), 7_200_000.0);
+        assert_eq!(tune_step(7_200_437.0, -2, 1000.0), 7_199_000.0);
+        assert_eq!(tune_step(7_200_433.0, 1, 10.0), 7_200_440.0);
+    }
+
+    #[test]
+    fn volume_curve() {
+        assert_eq!(volume_gain(0.0), 0.0);
+        assert!((volume_gain(std::f64::consts::FRAC_1_SQRT_2) - 1.0).abs() < 1e-6);
+        assert_eq!(volume_gain(1.0), 2.0);
+        assert_eq!(volume_gain(7.0), 2.0);
     }
 }

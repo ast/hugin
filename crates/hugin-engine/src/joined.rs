@@ -1,5 +1,5 @@
 use crate::{SpectrumRow, StateEvent};
-use hugin_proto::EngineState;
+use hugin_proto::{DemodDesc, EngineState};
 use hugin_types::ClientId;
 use std::sync::Arc;
 use tokio::sync::broadcast;
@@ -11,6 +11,7 @@ pub struct Joined {
     pub client_id: ClientId,
     pub revision: u64,
     pub snapshot: EngineState,
+    pub demods: Vec<DemodDesc>,
     pub events: broadcast::Receiver<StateEvent>,
     /// Full-resolution spectrum rows, whenever a receiver is streaming.
     pub rows: broadcast::Receiver<Arc<SpectrumRow>>,
