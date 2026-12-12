@@ -1,0 +1,13 @@
+[package]
+name = "hugin-ctl"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+hugin-client.workspace = true
+hugin-proto.workspace = true
+hugin-types.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+tokio.workspace = true

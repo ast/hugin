@@ -1,0 +1,12 @@
+/target/
+/.direnv/
+/result
+
+# Emacs
+*~
+\#*#
+.\#*
+
+# IQ captures
+*.sigmf-data
+*.bin

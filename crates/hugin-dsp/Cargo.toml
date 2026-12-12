@@ -1,0 +1,13 @@
+[package]
+name = "hugin-dsp"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+num-complex.workspace = true
+rustfft.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+hugin-testsig.workspace = true

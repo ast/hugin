@@ -1,0 +1,63 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace.dependencies]
+hugin-types = { path = "crates/hugin-types" }
+hugin-proto = { path = "crates/hugin-proto" }
+hugin-engine = { path = "crates/hugin-engine" }
+hugin-client = { path = "crates/hugin-client" }
+hugin-buf = { path = "crates/hugin-buf" }
+hugin-dsp = { path = "crates/hugin-dsp" }
+hugin-testsig = { path = "crates/hugin-testsig" }
+hugin-device = { path = "crates/hugin-device" }
+hugin-dev-sim = { path = "crates/hugin-dev-sim" }
+
+anyhow = "1"
+arc-swap = "1"
+async-channel = "2"
+bytemuck = "1"
+bytes = "1"
+clap = { version = "4", features = ["derive"] }
+crossbeam-channel = "0.5"
+fastrand = "2"
+glow = "0.18"
+gtk = { package = "gtk4", version = "0.11", features = ["v4_12"] }
+libloading = "0.9"
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+nix = { version = "0.31", features = ["mman", "fs", "feature"] }
+num-complex = { version = "0.4", features = ["bytemuck"] }
+parking_lot = "0.12"
+postcard = { version = "1", default-features = false, features = ["use-std"] }
+rustfft = "6"
+serde = { version = "1", features = ["derive"] }
+tempfile = "3"
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "macros", "sync", "signal", "time"] }
+tokio-util = { version = "0.7", features = ["codec"] }
+tracing = "0.1"
+tracing-subscriber = "0.3"
+
+[profile.dev]
+opt-level = 1
+
+# DSP code is unusably slow unoptimised, also in tests.
+[profile.dev.package.hugin-dsp]
+opt-level = 3
+
+[profile.dev.package.hugin-testsig]
+opt-level = 3
+
+[profile.dev.package.hugin-dev-sim]
+opt-level = 3
+
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.release]
+debug = "line-tables-only"

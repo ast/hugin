@@ -1,0 +1,45 @@
+#!/bin/sh
+# Runs hugind with the simulator and hugin-gtk inside a headless sway, and
+# saves a screenshot. Nothing appears on the real desktop.
+#
+#   scripts/gui-screenshot.sh OUTPUT.png [hugin-gtk arguments...]
+#
+# Run from the repository root inside the dev shell, after `cargo build`.
+# WAIT sets the seconds to let the waterfall fill before the shot (default 6).
+set -eu
+
+out=${1:?usage: gui-screenshot.sh OUTPUT.png [hugin-gtk arguments...]}
+shift
+
+sway=$(nix build --no-link --print-out-paths nixpkgs#sway)/bin/sway
+grim=$(nix build --no-link --print-out-paths nixpkgs#grim)/bin/grim
+
+# Socket paths are limited to about 100 characters, so this has to be short.
+runtime=$(mktemp -d "${XDG_RUNTIME_DIR:-/tmp}/hugin-shot.XXXXXX")
+cleanup() {
+    kill $gtk_pid $sway_pid $engine_pid 2>/dev/null || true
+    wait 2>/dev/null || true
+    rm -rf "$runtime"
+}
+gtk_pid= sway_pid= engine_pid=
+trap cleanup EXIT
+
+export XDG_RUNTIME_DIR=$runtime
+unset WAYLAND_DISPLAY DISPLAY SWAYSOCK
+printf 'output HEADLESS-1 resolution 1280x720\ndefault_border none\n' > "$runtime/sway.conf"
+
+target/debug/hugind --listen "unix:$runtime/hugind.sock" --device sim 2> "$runtime/hugind.log" &
+engine_pid=$!
+WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 "$sway" -c "$runtime/sway.conf" > "$runtime/sway.log" 2>&1 &
+sway_pid=$!
+for _ in $(seq 1 50); do
+    [ -S "$runtime/wayland-1" ] && [ -S "$runtime/hugind.sock" ] && break
+    sleep 0.1
+done
+
+export WAYLAND_DISPLAY=wayland-1
+GDK_BACKEND=wayland target/debug/hugin-gtk --connect "unix:$runtime/hugind.sock" "$@" &
+gtk_pid=$!
+sleep "${WAIT:-6}"
+"$grim" "$out"
+echo "saved $out"

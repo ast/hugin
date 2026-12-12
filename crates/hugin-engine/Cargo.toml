@@ -1,0 +1,26 @@
+[package]
+name = "hugin-engine"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+hugin-types.workspace = true
+hugin-proto.workspace = true
+hugin-buf.workspace = true
+hugin-device.workspace = true
+hugin-dsp.workspace = true
+arc-swap.workspace = true
+bytes.workspace = true
+num-complex.workspace = true
+crossbeam-channel.workspace = true
+futures-util.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+hugin-dev-sim.workspace = true
+hugin-client.workspace = true
+tempfile.workspace = true

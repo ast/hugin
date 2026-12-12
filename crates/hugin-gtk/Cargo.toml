@@ -1,0 +1,17 @@
+[package]
+name = "hugin-gtk"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+hugin-client.workspace = true
+hugin-proto.workspace = true
+hugin-types.workspace = true
+anyhow.workspace = true
+async-channel.workspace = true
+clap.workspace = true
+glow.workspace = true
+gtk.workspace = true
+libloading.workspace = true
+tokio.workspace = true

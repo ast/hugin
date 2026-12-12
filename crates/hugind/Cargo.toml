@@ -1,0 +1,17 @@
+[package]
+name = "hugind"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+hugin-engine.workspace = true
+hugin-proto.workspace = true
+hugin-types.workspace = true
+hugin-device.workspace = true
+hugin-dev-sim.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true

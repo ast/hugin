@@ -1,0 +1,60 @@
+use crate::controller_msg::ControllerMsg;
+use crate::{EngineGone, Joined};
+use crossbeam_channel::Sender;
+use hugin_proto::{ClientMsg, Command, ServerMsg};
+use hugin_types::ClientId;
+use tokio::sync::{mpsc, oneshot};
+
+/// A cheap, cloneable way for connections to reach the controller thread.
+#[derive(Debug, Clone)]
+pub struct EngineHandle {
+    tx: Sender<ControllerMsg>,
+}
+
+impl EngineHandle {
+    pub(crate) fn new(tx: Sender<ControllerMsg>) -> Self {
+        EngineHandle { tx }
+    }
+
+    /// Registers a new client. `direct` receives the messages addressed to
+    /// this client alone, such as command results.
+    pub async fn join(
+        &self,
+        name: String,
+        direct: mpsc::UnboundedSender<ServerMsg>,
+    ) -> Result<Joined, EngineGone> {
+        let (reply, joined) = oneshot::channel();
+        self.tx
+            .send(ControllerMsg::Join {
+                name,
+                direct,
+                reply,
+            })
+            .map_err(|_| EngineGone)?;
+        joined.await.map_err(|_| EngineGone)
+    }
+
+    pub fn client_msg(&self, client: ClientId, msg: ClientMsg) -> Result<(), EngineGone> {
+        self.tx
+            .send(ControllerMsg::Client { client, msg })
+            .map_err(|_| EngineGone)
+    }
+
+    pub fn leave(&self, client: ClientId) {
+        let _ = self.tx.send(ControllerMsg::Leave { client });
+    }
+
+    /// Runs a command on behalf of the hosting process, for example to open
+    /// a device named on the command line. The inner result is the command's.
+    pub async fn command(&self, cmd: Command) -> Result<Result<(), String>, EngineGone> {
+        let (reply, result) = oneshot::channel();
+        self.tx
+            .send(ControllerMsg::Local { cmd, reply })
+            .map_err(|_| EngineGone)?;
+        result.await.map_err(|_| EngineGone)
+    }
+
+    pub(crate) fn shutdown(&self) {
+        let _ = self.tx.send(ControllerMsg::Shutdown);
+    }
+}
