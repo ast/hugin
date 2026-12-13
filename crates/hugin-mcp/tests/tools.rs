@@ -26,9 +26,7 @@ fn bench() -> Bench {
     let nowhere = Endpoint::Unix(dir.path().join("no-such.sock"));
     let registry = Registry::with_local(vec![("bench".into(), Endpoint::Unix(path))], nowhere);
     Bench {
-        toolbox: Toolbox::new(Context {
-            registry: std::sync::Arc::new(registry),
-        }),
+        toolbox: Toolbox::new(Context::new(std::sync::Arc::new(registry))),
         dir,
         _engine: engine,
     }
@@ -406,6 +404,40 @@ async fn a_benchmark_runs_flat_out_and_puts_things_back() {
     }
 
     // The receiver is as it was, streaming, and the channels are gone.
+    let state = bench.call("state", json!({})).await;
+    assert_eq!(state["device"]["sample_rate"], 192_000.0);
+    assert_eq!(state["device"]["center_hz"], 7_150_000.0);
+    assert_eq!(state["device"]["streaming"], true);
+    assert_eq!(state["channels"], json!([]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_benchmark_cut_short_by_the_server_closing_puts_things_back() {
+    let bench = std::sync::Arc::new(bench());
+    bench
+        .call(
+            "device",
+            json!({ "action": "open", "device": "sim,rate=192000,center=7150000" }),
+        )
+        .await;
+    bench.call("device", json!({ "action": "start" })).await;
+
+    // Far longer than the test waits for.
+    let running = tokio::spawn({
+        let bench = std::sync::Arc::clone(&bench);
+        async move {
+            let args = json!({ "signal_seconds": 600.0, "sample_rate": 2_400_000.0 });
+            bench.toolbox.call("benchmark", args).await
+        }
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+    bench.toolbox.close();
+    let outcome = tokio::time::timeout(std::time::Duration::from_secs(10), running)
+        .await
+        .expect("the benchmark went on after the server closed")
+        .unwrap();
+    assert!(outcome.unwrap_err().contains("closing"));
+
     let state = bench.call("state", json!({})).await;
     assert_eq!(state["device"]["sample_rate"], 192_000.0);
     assert_eq!(state["device"]["center_hz"], 7_150_000.0);

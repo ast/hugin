@@ -11,6 +11,7 @@ use hugin_engine::{Engine, bind_unix, serve_tcp, serve_unix};
 use hugin_proto::{Command, Endpoint};
 use hugin_types::DeviceArgs;
 use std::path::PathBuf;
+use std::time::Duration;
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
 use tracing::{info, warn};
@@ -129,14 +130,25 @@ async fn run(args: Args) -> Result<()> {
     }
 
     let mut terminate = signal(SignalKind::terminate())?;
+    let mut failed = false;
     tokio::select! {
         result = tokio::signal::ctrl_c() => result?,
         _ = terminate.recv() => {}
+        // Without its controller the engine serves nobody: better gone,
+        // and started again by whatever looks after it.
+        _ = async {
+            while engine.is_running() {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+        } => failed = true,
     }
     info!("shutting down");
 
     for path in socket_files {
         let _ = std::fs::remove_file(path);
+    }
+    if failed {
+        return Err(anyhow!("the engine's controller thread failed"));
     }
     Ok(())
 }

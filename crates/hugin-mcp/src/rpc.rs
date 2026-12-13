@@ -4,8 +4,10 @@
 use crate::toolbox::Toolbox;
 use serde_json::{Value, json};
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::mpsc;
+use tokio::task::JoinSet;
 
 /// Protocol revisions this server speaks, newest first. They differ in
 /// things it does not use.
@@ -16,6 +18,9 @@ const INSTRUCTIONS: &str = "Controls and measures running hugind SDR engines. St
 may be left out when there is only one. `state` shows a receiver and its channels; \
 `measure_spectrum` and `measure_audio` measure what is received; `stats`, `ping` and \
 `benchmark` measure the engine itself.";
+
+/// How long calls at work get to finish once the input has ended.
+const CLOSING_GRACE: Duration = Duration::from_secs(10);
 
 const METHOD_NOT_FOUND: i64 = -32601;
 const INVALID_PARAMS: i64 = -32602;
@@ -99,8 +104,11 @@ where
         }
     });
 
+    let mut calls = JoinSet::new();
     let mut lines = input.lines();
     while let Some(line) = lines.next_line().await? {
+        // Those that are done need not be remembered.
+        while calls.try_join_next().is_some() {}
         if line.trim().is_empty() {
             continue;
         }
@@ -112,14 +120,22 @@ where
             }
         };
         let (toolbox, answers) = (Arc::clone(&toolbox), answers.clone());
-        tokio::spawn(async move {
+        calls.spawn(async move {
             if let Some(reply) = answer(&toolbox, message).await {
                 let _ = answers.send(reply);
             }
         });
     }
-    // The input has ended: what is still being worked on is abandoned.
+    // The input has ended. What is still being worked on is given a
+    // moment to finish, and what changed an engine for a measurement, to
+    // put it back; then the answers that can still be written are.
+    toolbox.close();
+    let _ = tokio::time::timeout(CLOSING_GRACE, async {
+        while calls.join_next().await.is_some() {}
+    })
+    .await;
+    drop(calls);
     drop(answers);
-    writer.abort();
+    let _ = tokio::time::timeout(CLOSING_GRACE, writer).await;
     Ok(())
 }

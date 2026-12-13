@@ -11,6 +11,8 @@ mod client;
 mod client_error;
 mod jitter_buffer;
 mod pcm;
+#[cfg(any(feature = "playback", test))]
+mod sample_ring;
 mod server_event;
 
 pub use async_stream::AsyncStream;

@@ -109,7 +109,7 @@ pub async fn run(context: &Context, args: Args) -> Result<Value, String> {
     link.command(Command::OpenDevice(device)).await?;
 
     // From here on the engine is put back as it was, whatever happens.
-    let outcome = measure(&link, &args).await;
+    let outcome = measure(context, &link, &args).await;
 
     let restored = match &previous {
         Some(device) => {
@@ -138,6 +138,7 @@ pub async fn run(context: &Context, args: Args) -> Result<Value, String> {
 /// Adds the channels, runs the stream to its end and reports. Returns the
 /// channels it added along with the report, to be removed by the caller.
 async fn measure(
+    context: &Context,
     link: &crate::link::Link,
     args: &Args,
 ) -> Result<(Value, Vec<hugin_types::ChannelId>), String> {
@@ -159,7 +160,7 @@ async fn measure(
         }
     }
 
-    let result = run_to_the_end(link).await;
+    let result = run_to_the_end(context, link).await;
     match result {
         Ok(mut report) => {
             let (state, _) = link.state().await?;
@@ -175,7 +176,7 @@ async fn measure(
     }
 }
 
-async fn run_to_the_end(link: &crate::link::Link) -> Result<Value, String> {
+async fn run_to_the_end(context: &Context, link: &crate::link::Link) -> Result<Value, String> {
     link.command(Command::StartStream).await?;
     let mut first: Option<(StreamStats, Instant)> = None;
     let mut last: Option<(StreamStats, Instant)> = None;
@@ -198,7 +199,14 @@ async fn run_to_the_end(link: &crate::link::Link) -> Result<Value, String> {
             let _ = link.command(Command::StopStream).await;
             return Err("the run did not finish in 15 minutes".into());
         }
-        tokio::time::sleep(POLL).await;
+        tokio::select! {
+            _ = tokio::time::sleep(POLL) => {}
+            // The run is given up, and the caller puts the engine back.
+            _ = context.closed() => {
+                let _ = link.command(Command::StopStream).await;
+                return Err("the server is closing; the run was given up".into());
+            }
+        }
     }
     match (&first, &last) {
         (Some(first), Some(last)) if last.1 > first.1 => {

@@ -5,6 +5,7 @@ mod actions;
 mod args;
 mod context_menu;
 mod display_settings;
+mod edit;
 mod format;
 mod frequency_display;
 mod keys;

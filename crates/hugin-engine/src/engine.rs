@@ -26,6 +26,14 @@ impl Engine {
         }
     }
 
+    /// Whether the controller thread is still there. It ends only with
+    /// the engine, or by failing; after that no client can be served.
+    pub fn is_running(&self) -> bool {
+        self.thread
+            .as_ref()
+            .is_some_and(|thread| !thread.is_finished())
+    }
+
     pub fn handle(&self) -> EngineHandle {
         self.handle.clone()
     }

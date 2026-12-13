@@ -78,6 +78,12 @@ impl ChannelWorker {
         }
     }
 
+    /// Whether the thread has ended, which while the stream runs it only
+    /// does by failing.
+    pub(crate) fn is_finished(&self) -> bool {
+        self.thread.as_ref().is_none_or(JoinHandle::is_finished)
+    }
+
     /// What the thread costs.
     pub(crate) fn meter(&self) -> &WorkerMeter {
         &self.meter

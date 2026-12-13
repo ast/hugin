@@ -2,6 +2,7 @@
 //! the channel this window tunes and listens to, and the commands that
 //! change them. No widgets; the window shows what this holds.
 
+use crate::edit::Edit;
 use crate::format::{tune_step, volume_gain};
 use crate::net::{AUDIO_SUB, SPECTRUM_SUB};
 use crate::param_step::stepped;
@@ -47,6 +48,10 @@ pub struct Session {
     fault: RefCell<String>,
     /// The engine's refusal of the last command, until one succeeds.
     refusal: RefCell<String>,
+    /// What was changed in the mirror ahead of the engine's answer, oldest
+    /// first: the command's number, the change, and the change that would
+    /// undo it.
+    pending: RefCell<Vec<(u32, Edit, Option<Edit>)>>,
 }
 
 impl Session {
@@ -70,13 +75,61 @@ impl Session {
             next_req: Cell::new(1),
             fault: RefCell::new(String::new()),
             refusal: RefCell::new(String::new()),
+            pending: RefCell::new(Vec::new()),
         }
     }
 
     pub fn send(&self, cmd: Command) {
+        self.send_numbered(cmd);
+    }
+
+    /// Sends a command and returns the number its answer will carry.
+    fn send_numbered(&self, cmd: Command) -> u32 {
         let req = self.next_req.get();
         self.next_req.set(req.wrapping_add(1));
         let _ = self.to_engine.send(ClientMsg::Cmd { req, cmd });
+        req
+    }
+
+    /// Makes a change in the mirror of the engine's state at once and
+    /// sends the command that makes it in the engine. What is shown must
+    /// never lag behind what the user just did, or the lag is taken for
+    /// the state to show; a held key steps on from here. Should the engine
+    /// refuse, the change is undone.
+    fn edit(&self, edit: Edit, cmd: Command) {
+        let undo = {
+            let mut state = self.state.borrow_mut();
+            let undo = edit.current(&state);
+            edit.apply(&mut state);
+            undo
+        };
+        let req = self.send_numbered(cmd);
+        self.pending.borrow_mut().push((req, edit, undo));
+    }
+
+    /// Takes in the engine's answer to a command.
+    fn settle(&self, req: u32, refused: bool) {
+        let mut pending = self.pending.borrow_mut();
+        let Some(index) = pending.iter().position(|(pending, _, _)| *pending == req) else {
+            return;
+        };
+        let (_, edit, undo) = pending.remove(index);
+        if !refused {
+            return;
+        }
+        // A later change of the same thing is still shown, and would now
+        // be undone to what the engine has.
+        match pending
+            .iter_mut()
+            .find(|(_, later, _)| later.same_target(&edit))
+        {
+            Some((_, _, later_undo)) => *later_undo = undo,
+            None => {
+                if let Some(undo) = undo {
+                    undo.apply(&mut self.state.borrow_mut());
+                }
+            }
+        }
     }
 
     pub fn state(&self) -> Ref<'_, EngineState> {
@@ -127,30 +180,13 @@ impl Session {
             .or_else(|| self.mode.borrow().clone())
     }
 
-    /// The channel this window tunes and listens to, in the mirror of the
-    /// engine's state, to change it there ahead of the engine's answer.
-    /// What is shown must never lag behind what the user just did, or the
-    /// lag is taken for the state to show.
-    fn with_channel(&self, change: impl FnOnce(&mut ChannelState)) {
-        let Some(selected) = self.selected.get() else {
-            return;
-        };
-        if let Some(channel) = self
-            .state
-            .borrow_mut()
-            .channels
-            .iter_mut()
-            .find(|channel| channel.id == selected)
-        {
-            change(channel);
-        }
-    }
-
     /// Uses the demodulator `demod` from now on.
     pub fn set_mode(&self, demod: String) {
         if let Some(id) = self.selected.get() {
-            self.with_channel(|channel| channel.demod = demod.clone());
-            self.send(Command::SetChannelDemod(id, demod.clone()));
+            self.edit(
+                Edit::ChannelDemod(id, demod.clone()),
+                Command::SetChannelDemod(id, demod.clone()),
+            );
         }
         *self.mode.borrow_mut() = Some(demod);
     }
@@ -262,14 +298,10 @@ impl Session {
 
     /// Sets a setting of the receiver.
     pub fn set_device_param(&self, id: String, value: ParamValue) {
-        // Counted on at once: what is shown must not lag behind what the
-        // user just did, and a held key steps on from here.
-        if let Some(device) = self.state.borrow_mut().device.as_mut()
-            && let Some((_, current)) = device.params.iter_mut().find(|(desc, _)| desc.id == id)
-        {
-            *current = value.clone();
-        }
-        self.send(Command::SetDeviceParam { id, value });
+        self.edit(
+            Edit::DeviceParam(id.clone(), value.clone()),
+            Command::SetDeviceParam { id, value },
+        );
     }
 
     /// Steps a setting of the receiver by `steps` of its own steps.
@@ -320,14 +352,10 @@ impl Session {
     /// Sets a parameter of the channel's demodulator.
     pub fn set_channel_param(&self, id: String, value: ParamValue) {
         if let Some(channel) = self.selected.get() {
-            self.with_channel(|channel| {
-                if let Some((_, current)) =
-                    channel.params.iter_mut().find(|(desc, _)| desc.id == id)
-                {
-                    *current = value.clone();
-                }
-            });
-            self.send(Command::SetChannelParam { channel, id, value });
+            self.edit(
+                Edit::ChannelParam(channel, id.clone(), value.clone()),
+                Command::SetChannelParam { channel, id, value },
+            );
         }
     }
 
@@ -335,12 +363,12 @@ impl Session {
     pub fn set_spectrum(&self, change: impl FnOnce(&mut SpectrumConfig)) {
         let mut spectrum = self.state.borrow().spectrum;
         change(&mut spectrum);
-        // Shown at once, as with tuning: what is shown must not lag behind
-        // what the user just did. The engine's answer confirms it.
+        // Shown at once, as with tuning, unless it is plainly not allowed.
         if spectrum.validate().is_ok() {
-            self.state.borrow_mut().spectrum = spectrum;
+            self.edit(Edit::Spectrum(spectrum), Command::SetSpectrum(spectrum));
+        } else {
+            self.send(Command::SetSpectrum(spectrum));
         }
-        self.send(Command::SetSpectrum(spectrum));
     }
 
     pub fn set_volume(&self, position: f64) {
@@ -407,9 +435,10 @@ impl Session {
     fn tune(&self, freq_hz: f64) {
         match self.selected.get() {
             Some(id) => {
-                // Move the marker at once; the engine's answer confirms it.
-                self.with_channel(|channel| channel.freq_hz = freq_hz);
-                self.send(Command::SetChannelFreq(id, freq_hz));
+                self.edit(
+                    Edit::ChannelFreq(id, freq_hz),
+                    Command::SetChannelFreq(id, freq_hz),
+                );
             }
             None => {
                 let Some(demod) = self.mode.borrow().clone() else {
@@ -495,13 +524,23 @@ impl Session {
                 let about_spectrum = matches!(change, StateChange::Spectrum(_));
                 let about_channels =
                     !matches!(change, StateChange::Device(_) | StateChange::Spectrum(_));
-                change.apply(&mut self.state.borrow_mut());
+                {
+                    let mut state = self.state.borrow_mut();
+                    change.apply(&mut state);
+                    // The engine may be reporting an earlier change of
+                    // something changed again since: what the user did
+                    // last stays on show until the engine has answered it.
+                    for (_, edit, _) in self.pending.borrow().iter() {
+                        edit.apply(&mut state);
+                    }
+                }
                 if about_channels {
                     self.reconcile_selection();
                 }
                 about_spectrum
             }
-            ServerMsg::CmdResult { result, .. } => {
+            ServerMsg::CmdResult { req, result } => {
+                self.settle(req, result.is_err());
                 if result.is_err() {
                     self.creating.set(false);
                 }
@@ -594,5 +633,98 @@ mod tests {
         assert_eq!(stepped_preset(None, Some(2), 5, 1), Some(2));
         assert_eq!(stepped_preset(None, None, 5, -1), Some(0));
         assert_eq!(stepped_preset(None, None, 0, 1), None);
+    }
+
+    use hugin_proto::{ChannelState, ChannelStatus, StateChange};
+    use hugin_types::ChannelId;
+
+    const ID: ChannelId = ChannelId(1);
+
+    /// A session with one channel at 7.1 MHz, and where its messages to
+    /// the engine end up.
+    fn session() -> (Session, mpsc::UnboundedReceiver<ClientMsg>) {
+        let (to_engine, sent) = mpsc::unbounded_channel();
+        let session = Session::new(to_engine, None, AudioCodec::Pcm16, false);
+        session
+            .state
+            .borrow_mut()
+            .channels
+            .push(channel_at(7_100_000.0));
+        session.selected.set(Some(ID));
+        (session, sent)
+    }
+
+    fn channel_at(freq_hz: f64) -> ChannelState {
+        ChannelState {
+            id: ID,
+            freq_hz,
+            demod: "hugin.demod.usb".into(),
+            passband: (150.0, 2850.0),
+            status: ChannelStatus::Active,
+            params: Vec::new(),
+        }
+    }
+
+    fn sent_req(sent: &mut mpsc::UnboundedReceiver<ClientMsg>) -> u32 {
+        match sent.try_recv().unwrap() {
+            ClientMsg::Cmd { req, .. } => req,
+            other => panic!("sent {other:?}"),
+        }
+    }
+
+    fn answer(session: &Session, req: u32, result: Result<(), String>) {
+        session.handle(ServerMsg::CmdResult { req, result });
+    }
+
+    fn echo(session: &Session, freq_hz: f64) {
+        session.handle(ServerMsg::State {
+            rev: 1,
+            origin: None,
+            change: StateChange::ChannelChanged(channel_at(freq_hz)),
+        });
+    }
+
+    fn freq(session: &Session) -> f64 {
+        session.channel().unwrap().freq_hz
+    }
+
+    #[test]
+    fn a_refused_change_is_undone() {
+        let (session, mut sent) = session();
+        session.tune(7_200_000.0);
+        assert_eq!(freq(&session), 7_200_000.0);
+        answer(&session, sent_req(&mut sent), Err("no".into()));
+        assert_eq!(freq(&session), 7_100_000.0);
+    }
+
+    #[test]
+    fn a_later_change_outlives_the_refusal_of_an_earlier_one() {
+        let (session, mut sent) = session();
+        session.tune(7_200_000.0);
+        session.tune(7_300_000.0);
+        let (first, second) = (sent_req(&mut sent), sent_req(&mut sent));
+        answer(&session, first, Err("no".into()));
+        assert_eq!(freq(&session), 7_300_000.0);
+        // And is itself undone to what the engine has, not to the refused.
+        answer(&session, second, Err("no".into()));
+        assert_eq!(freq(&session), 7_100_000.0);
+    }
+
+    #[test]
+    fn the_report_of_an_earlier_change_does_not_move_a_later_one() {
+        let (session, mut sent) = session();
+        session.tune(7_200_000.0);
+        session.tune(7_300_000.0);
+        let (first, second) = (sent_req(&mut sent), sent_req(&mut sent));
+        // As during a drag: the engine is still reporting the first.
+        echo(&session, 7_200_000.0);
+        assert_eq!(freq(&session), 7_300_000.0);
+        answer(&session, first, Ok(()));
+        echo(&session, 7_300_000.0);
+        answer(&session, second, Ok(()));
+        assert_eq!(freq(&session), 7_300_000.0);
+        // With nothing of its own outstanding, the engine's word is taken.
+        echo(&session, 7_050_000.0);
+        assert_eq!(freq(&session), 7_050_000.0);
     }
 }

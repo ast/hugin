@@ -51,7 +51,7 @@ async fn main() -> std::io::Result<()> {
             .inspect_err(|reason| eprintln!("hugin-mcp: no mDNS discovery: {reason}"))
             .ok()
     };
-    let context = Context { registry };
+    let context = Context::new(registry);
     let toolbox = Arc::new(Toolbox::new(context));
     let input = tokio::io::BufReader::new(tokio::io::stdin());
     rpc::serve(input, tokio::io::stdout(), toolbox).await

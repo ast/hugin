@@ -1,13 +1,25 @@
-use crate::JitterBuffer;
+use crate::sample_ring::SampleRing;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
+/// What the network side and the sound card's callback have in common.
+/// The callback takes no lock: it must never wait for another thread.
 pub(crate) struct Shared {
-    pub(crate) buffer: Mutex<JitterBuffer>,
+    /// Audio on its way to the callback.
+    pub(crate) ring: SampleRing,
+    /// Held while pushing, so that clones of the sink take turns. The
+    /// callback has no part in it.
+    pub(crate) pushing: Mutex<()>,
     /// Volume as the bits of an `f32`.
     pub(crate) volume: AtomicU32,
     /// Times the sound card has asked for audio.
     pub(crate) callbacks: AtomicU64,
+    /// Times playback ran out of audio, as the callback last counted.
+    pub(crate) underruns: AtomicU64,
+    /// Times the callback dropped audio because too much had queued up.
+    pub(crate) overflows: AtomicU64,
+    /// Times audio did not fit in the ring: the callback was not running.
+    pub(crate) refused: AtomicU64,
 }
 
 /// Where decoded audio is handed to the sound card. Cheap to clone and
@@ -20,7 +32,14 @@ pub struct AudioSink {
 impl AudioSink {
     /// Queues 48 kHz mono samples for playback.
     pub fn push(&self, samples: &[f32]) {
-        self.shared.buffer.lock().unwrap().push(samples);
+        let _turn = self
+            .shared
+            .pushing
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        if self.shared.ring.push(samples) < samples.len() {
+            self.shared.refused.fetch_add(1, Ordering::Relaxed);
+        }
     }
 
     /// Linear gain; 1.0 plays the audio as the engine delivered it.
@@ -32,8 +51,11 @@ impl AudioSink {
 
     /// Times playback ran out of audio and times a backlog was cut.
     pub fn glitches(&self) -> (u64, u64) {
-        let buffer = self.shared.buffer.lock().unwrap();
-        (buffer.underruns(), buffer.overflows())
+        let shared = &self.shared;
+        (
+            shared.underruns.load(Ordering::Relaxed),
+            shared.overflows.load(Ordering::Relaxed) + shared.refused.load(Ordering::Relaxed),
+        )
     }
 
     /// Times the sound card has asked for audio; it stands still if the

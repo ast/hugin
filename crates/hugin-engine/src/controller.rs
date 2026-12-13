@@ -18,7 +18,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::{broadcast, mpsc};
-use tracing::{debug, info, warn};
+use tracing::{debug, error, info, warn};
 
 /// State changes a connection may fall behind by before it is disconnected.
 const EVENT_BACKLOG: usize = 1024;
@@ -220,6 +220,33 @@ impl Controller {
         if !stream.events.is_empty() {
             return;
         }
+        // The stream's own threads only end with the stream, unless they
+        // fail. Without a spectrum nothing is seen, so the stream is given
+        // up; a channel is shown as not running.
+        if stream.spectrum.is_finished() {
+            error!("the spectrum thread stopped by itself");
+            let reason = "the engine's spectrum thread failed".to_string();
+            self.on_source_event(SourceEvent::DeviceGone(reason));
+            return;
+        }
+        for index in 0..self.channels.len() {
+            let entry = &mut self.channels[index];
+            if entry
+                .worker
+                .as_ref()
+                .is_some_and(ChannelWorker::is_finished)
+            {
+                error!(channel = %entry.id, "the channel's thread stopped by itself");
+                entry.worker = None;
+                self.commit_channel(None, index);
+            }
+        }
+        let Some(device) = self.device.as_mut() else {
+            return;
+        };
+        let Some(stream) = device.stream.as_mut() else {
+            return;
+        };
         let seen = stream.state.delivered_samples() + stream.state.lost_samples();
         let reason = if !device.receiver.is_streaming() {
             Some("the receiver stopped streaming".to_string())

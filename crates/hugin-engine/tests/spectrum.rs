@@ -364,6 +364,12 @@ async fn bad_subscriptions_are_refused() {
             .await
             .is_err()
     );
+    // Numbers, but so far apart that the width of the range is not one.
+    assert!(
+        subscribe(&mut client, 1, -1e308, 1e308, 4096)
+            .await
+            .is_err()
+    );
 
     let audio = StreamSpec::Audio {
         channel: hugin_types::ChannelId(1),

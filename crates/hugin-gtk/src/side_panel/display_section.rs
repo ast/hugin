@@ -314,9 +314,17 @@ mod imp {
                 waterfall_min_db: self.waterfall_min.value() as f32,
                 waterfall_max_db: self.waterfall_max.value() as f32,
                 split: self.split.value() / 100.0,
-                decay_db_per_s: DECAYS
-                    .get(self.decay.selected() as usize)
-                    .map_or(shown.decay_db_per_s, |(_, decay)| *decay),
+                // The list shows the nearest of its speeds. A speed set
+                // some other way that is none of them stays as it is until
+                // the list itself is moved.
+                decay_db_per_s: match DECAYS.get(self.decay.selected() as usize) {
+                    Some((_, decay))
+                        if self.decay.selected() != decay_index(shown.decay_db_per_s) =>
+                    {
+                        *decay
+                    }
+                    _ => shown.decay_db_per_s,
+                },
             };
             // Raising the weakest waterfall level past the strongest pushes
             // the strongest up, and the other way round.

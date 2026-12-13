@@ -1,8 +1,13 @@
 use crate::audio_sink::Shared;
+use crate::sample_ring::SampleRing;
 use crate::{AudioDecoder, AudioSink, JitterBuffer};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+
+/// Share of the way to a new volume covered with each sample: most of it
+/// in 5 ms.
+const VOLUME_SLEW: f32 = 0.01;
 
 /// Playback through the default sound card. Audio plays for as long as this
 /// is alive; it must stay on the thread that opened it.
@@ -35,26 +40,53 @@ impl AudioOutput {
         let channels = config.channels as usize;
 
         let shared = Arc::new(Shared {
-            buffer: Mutex::new(JitterBuffer::new(rate)),
+            // A second of audio: far more than waits there unless the
+            // callback has stopped.
+            ring: SampleRing::new(rate as usize),
+            pushing: Mutex::new(()),
             volume: AtomicU32::new(1.0f32.to_bits()),
             callbacks: AtomicU64::new(0),
+            underruns: AtomicU64::new(0),
+            overflows: AtomicU64::new(0),
+            refused: AtomicU64::new(0),
         });
         let for_callback = Arc::clone(&shared);
+        // The callback's own: nothing here is shared, so nothing is locked.
+        let mut jitter = JitterBuffer::new(rate);
         let mut mono = [0.0f32; 1024];
+        let mut gain = 1.0f32;
 
         let stream = device
             .build_output_stream(
                 config,
                 move |data: &mut [f32], _: &cpal::OutputCallbackInfo| {
                     for_callback.callbacks.fetch_add(1, Ordering::Relaxed);
+                    // What has arrived since the last time.
+                    loop {
+                        let count = for_callback.ring.pop(&mut mono);
+                        if count == 0 {
+                            break;
+                        }
+                        jitter.push(&mono[..count]);
+                    }
                     let volume = f32::from_bits(for_callback.volume.load(Ordering::Relaxed));
                     for frames in data.chunks_mut(mono.len() * channels) {
                         let count = frames.len() / channels;
-                        for_callback.buffer.lock().unwrap().pop(&mut mono[..count]);
+                        jitter.pop(&mut mono[..count]);
                         for (frame, &sample) in frames.chunks_mut(channels).zip(&mono[..count]) {
-                            frame.fill(sample * volume);
+                            // The volume is approached over a few
+                            // milliseconds, so that moving it does not
+                            // crackle.
+                            gain += (volume - gain) * VOLUME_SLEW;
+                            frame.fill(sample * gain);
                         }
                     }
+                    for_callback
+                        .underruns
+                        .store(jitter.underruns(), Ordering::Relaxed);
+                    for_callback
+                        .overflows
+                        .store(jitter.overflows(), Ordering::Relaxed);
                 },
                 |err| eprintln!("audio output error: {err}"),
                 None,

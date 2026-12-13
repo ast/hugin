@@ -8,6 +8,11 @@ use hugin_types::StreamTime;
 
 const MAX_BINS: u16 = 4096;
 
+/// No receiver reaches a terahertz. Edges beyond it are refused: with
+/// numbers large enough the width of the range is no longer a number, and
+/// every column would be reduced from the whole of every row.
+const MAX_HZ: f64 = 1e12;
+
 /// One client's spectrum subscription: reduces full-resolution rows to the
 /// client's viewport and frame rate.
 #[derive(Debug)]
@@ -39,7 +44,7 @@ impl SpectrumSub {
         if source != SpectrumSource::Wideband {
             return Err("channel spectrum is not implemented yet".into());
         }
-        if !(f_lo.is_finite() && f_hi.is_finite() && f_hi > f_lo) {
+        if !(f_lo.abs() <= MAX_HZ && f_hi.abs() <= MAX_HZ && f_hi > f_lo) {
             return Err(format!("invalid frequency range {f_lo}..{f_hi} Hz"));
         }
         if bins == 0 || bins > MAX_BINS {

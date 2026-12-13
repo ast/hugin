@@ -93,6 +93,12 @@ impl Toolbox {
         Toolbox { context }
     }
 
+    /// Tells the tools at work that the server is closing, so that those
+    /// that changed an engine for a measurement put it back.
+    pub fn close(&self) {
+        self.context.close();
+    }
+
     /// The tools as `tools/list` reports them.
     pub fn list(&self) -> Value {
         TOOLS
@@ -135,9 +141,7 @@ mod tests {
 
     #[test]
     fn every_tool_is_described_and_takes_an_object() {
-        let toolbox = Toolbox::new(Context {
-            registry: std::sync::Arc::new(Registry::new(Vec::new())),
-        });
+        let toolbox = Toolbox::new(Context::new(std::sync::Arc::new(Registry::new(Vec::new()))));
         let list = toolbox.list();
         let tools = list.as_array().unwrap();
         assert_eq!(tools.len(), TOOLS.len());
@@ -158,9 +162,7 @@ mod tests {
 
     #[tokio::test]
     async fn bad_calls_are_answered_in_words() {
-        let toolbox = Toolbox::new(Context {
-            registry: std::sync::Arc::new(Registry::new(Vec::new())),
-        });
+        let toolbox = Toolbox::new(Context::new(std::sync::Arc::new(Registry::new(Vec::new()))));
         let unknown = toolbox.call("launch", Value::Null).await.unwrap_err();
         assert!(unknown.contains("no tool 'launch'"));
         let typo = toolbox

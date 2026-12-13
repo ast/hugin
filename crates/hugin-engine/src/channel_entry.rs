@@ -27,6 +27,9 @@ impl ChannelEntry {
     pub(crate) fn state(&self, band: Option<(f64, f64)>) -> ChannelState {
         let status = match band {
             None => ChannelStatus::Idle,
+            // Not running although the receiver is: the sample rate is too
+            // low for it, or its thread failed.
+            Some(_) if self.worker.is_none() => ChannelStatus::Idle,
             Some((center, rate)) if (self.freq_hz - center).abs() < rate / 2.0 => {
                 ChannelStatus::Active
             }
