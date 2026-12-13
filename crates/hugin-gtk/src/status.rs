@@ -21,6 +21,10 @@ pub struct Status {
     pub out_of_band: bool,
     /// Sound was wanted, but there is no sound card to play it on.
     pub no_audio_output: bool,
+    /// What the sound card reported as having gone wrong.
+    pub audio_error: String,
+    /// Times the sound has broken up, if it did so lately.
+    pub audio_dropouts: u64,
 }
 
 impl Status {
@@ -53,6 +57,13 @@ impl Status {
         if self.no_audio_output {
             text.push_str("  ·  no audio output");
         }
+        if !self.audio_error.is_empty() {
+            text.push_str(&format!("  ·  sound card: {}", self.audio_error));
+        } else if self.audio_dropouts == 1 {
+            text.push_str("  ·  1 audio dropout");
+        } else if self.audio_dropouts > 1 {
+            text.push_str(&format!("  ·  {} audio dropouts", self.audio_dropouts));
+        }
         text
     }
 }
@@ -75,6 +86,15 @@ mod tests {
         assert_eq!(
             status.text(),
             "Simulator  ·  centre 7.100 MHz  ·  768 kS/s  ·  streaming  ·  no audio output"
+        );
+        status.no_audio_output = false;
+        status.audio_dropouts = 3;
+        assert!(status.text().ends_with("streaming  ·  3 audio dropouts"));
+        status.audio_error = "the device is gone".into();
+        assert!(
+            status
+                .text()
+                .ends_with("streaming  ·  sound card: the device is gone")
         );
         status.refusal = "no such channel".into();
         assert_eq!(status.text(), "The engine refused: no such channel");

@@ -49,8 +49,10 @@ impl AudioOutput {
             underruns: AtomicU64::new(0),
             overflows: AtomicU64::new(0),
             refused: AtomicU64::new(0),
+            error: Mutex::new(None),
         });
         let for_callback = Arc::clone(&shared);
+        let for_errors = Arc::clone(&shared);
         // The callback's own: nothing here is shared, so nothing is locked.
         let mut jitter = JitterBuffer::new(rate);
         let mut mono = [0.0f32; 1024];
@@ -88,7 +90,13 @@ impl AudioOutput {
                         .overflows
                         .store(jitter.overflows(), Ordering::Relaxed);
                 },
-                |err| eprintln!("audio output error: {err}"),
+                move |err| {
+                    eprintln!("audio output error: {err}");
+                    *for_errors
+                        .error
+                        .lock()
+                        .unwrap_or_else(|err| err.into_inner()) = Some(err.to_string());
+                },
                 None,
             )
             .map_err(|err| format!("could not open the audio device: {err}"))?;

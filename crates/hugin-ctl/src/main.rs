@@ -535,6 +535,9 @@ async fn listen(
             ServerEvent::Media(header, payload)
                 if header.sub == SUB && header.kind == MediaKind::Audio =>
             {
+                if header.flags & hugin_proto::MediaHeader::FLAG_DISCONTINUITY != 0 {
+                    decoder.reset();
+                }
                 samples.clear();
                 decoder.decode(&payload, &mut samples);
                 sink.push(&samples);
@@ -548,6 +551,9 @@ async fn listen(
         "played {packets} packets; sound card asked {} times; {underruns} underruns, {overflows} overflows",
         sink.callbacks()
     );
+    if let Some(error) = sink.error() {
+        bail!("the sound card reported: {error}");
+    }
     Ok(())
 }
 

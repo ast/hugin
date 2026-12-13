@@ -22,6 +22,10 @@ use tokio::sync::mpsc;
 /// Most spectrum frames per second asked of the engine.
 const MAX_FPS: u8 = 25;
 
+/// Looks at the sound card (`Session::check_audio`) for which a dropout
+/// stays in the status line.
+const DROPOUTS_SHOWN_FOR: u32 = 10;
+
 /// The demodulator used when nothing else was asked for.
 const DEFAULT_MODE: &str = "usb";
 
@@ -52,6 +56,12 @@ pub struct Session {
     /// first: the command's number, the change, and the change that would
     /// undo it.
     pending: RefCell<Vec<(u32, Edit, Option<Edit>)>>,
+    /// What the sound card last reported as having gone wrong.
+    audio_error: RefCell<String>,
+    /// Times the sound had broken up when last looked at.
+    audio_dropouts: Cell<u64>,
+    /// Looks at the sound card since the sound last broke up.
+    quiet_checks: Cell<u32>,
 }
 
 impl Session {
@@ -73,6 +83,9 @@ impl Session {
             mode: RefCell::new(None),
             spectrum_subscribed: Cell::new(false),
             next_req: Cell::new(1),
+            audio_error: RefCell::new(String::new()),
+            audio_dropouts: Cell::new(0),
+            quiet_checks: Cell::new(DROPOUTS_SHOWN_FOR),
             fault: RefCell::new(String::new()),
             refusal: RefCell::new(String::new()),
             pending: RefCell::new(Vec::new()),
@@ -558,6 +571,31 @@ impl Session {
         }
     }
 
+    /// Looks at how the sound card is doing; to be called now and then.
+    /// Returns whether the status line has something else to tell than
+    /// before.
+    pub fn check_audio(&self) -> bool {
+        let Some(sink) = &self.sink else {
+            return false;
+        };
+        let error = sink.error().unwrap_or_default();
+        let (underruns, cuts) = sink.glitches();
+        let dropouts = underruns + cuts;
+
+        let mut changed = *self.audio_error.borrow() != error;
+        self.audio_error.replace(error);
+        if self.audio_dropouts.replace(dropouts) != dropouts {
+            self.quiet_checks.set(0);
+            changed = true;
+        } else if self.quiet_checks.get() < DROPOUTS_SHOWN_FOR {
+            self.quiet_checks.set(self.quiet_checks.get() + 1);
+            // The last look that still shows them is followed by one
+            // that takes them away.
+            changed |= self.quiet_checks.get() == DROPOUTS_SHOWN_FOR;
+        }
+        changed
+    }
+
     /// What the status line has to tell.
     pub fn status(&self) -> Status {
         let state = self.state.borrow();
@@ -574,6 +612,12 @@ impl Session {
                 .channel()
                 .is_some_and(|channel| channel.status == ChannelStatus::OutOfBand),
             no_audio_output: self.audio_wanted && self.sink.is_none(),
+            audio_error: self.audio_error.borrow().clone(),
+            audio_dropouts: if self.quiet_checks.get() < DROPOUTS_SHOWN_FOR {
+                self.audio_dropouts.get()
+            } else {
+                0
+            },
         }
     }
 }

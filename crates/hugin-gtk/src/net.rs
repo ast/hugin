@@ -78,6 +78,13 @@ pub fn spawn(
                         event = client.recv() => match event.map_err(|err| err.to_string())? {
                             None => return Err("the engine closed the connection".to_string()),
                             Some(ServerEvent::Msg(msg)) => {
+                                // A new audio stream owes nothing to
+                                // the one before it.
+                                if let ServerMsg::SubResult { sub: AUDIO_SUB, .. } = &msg
+                                    && let Some((decoder, _)) = audio.as_mut()
+                                {
+                                    decoder.reset();
+                                }
                                 // Control messages are never dropped, and
                                 // never waited for: an error means the
                                 // interface is gone.
@@ -99,6 +106,9 @@ pub fn spawn(
                                     if header.sub == AUDIO_SUB
                                         && let Some((decoder, sink)) = audio.as_mut()
                                     {
+                                        if header.flags & MediaHeader::FLAG_DISCONTINUITY != 0 {
+                                            decoder.reset();
+                                        }
                                         samples.clear();
                                         decoder.decode(&payload, &mut samples);
                                         sink.push(&samples);

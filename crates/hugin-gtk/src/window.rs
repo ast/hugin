@@ -205,6 +205,7 @@ impl Window {
         ));
 
         window.save_periodically();
+        window.watch_audio();
         window.sync_actions();
         toplevel.present();
         // Keys bound to the display work from the start.
@@ -563,6 +564,26 @@ impl Window {
                 self.settings_path.display()
             );
         }
+    }
+
+    /// Looks at the sound card once a second, so that the status line
+    /// tells when it fails or the sound breaks up.
+    fn watch_audio(self: &Rc<Self>) {
+        glib::timeout_add_seconds_local(
+            1,
+            glib::clone!(
+                #[weak(rename_to = window)]
+                self,
+                #[upgrade_or]
+                glib::ControlFlow::Break,
+                move || {
+                    if window.session.check_audio() {
+                        window.status_bar.show(&window.session.status());
+                    }
+                    glib::ControlFlow::Continue
+                }
+            ),
+        );
     }
 
     /// Writes changed settings every now and then, so that a drag of a

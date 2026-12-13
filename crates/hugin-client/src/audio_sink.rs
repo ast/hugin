@@ -20,6 +20,10 @@ pub(crate) struct Shared {
     pub(crate) overflows: AtomicU64,
     /// Times audio did not fit in the ring: the callback was not running.
     pub(crate) refused: AtomicU64,
+    /// What the sound card last reported as having gone wrong. Written
+    /// where the audio system reports errors, never by the callback that
+    /// delivers audio.
+    pub(crate) error: Mutex<Option<String>>,
 }
 
 /// Where decoded audio is handed to the sound card. Cheap to clone and
@@ -56,6 +60,16 @@ impl AudioSink {
             shared.underruns.load(Ordering::Relaxed),
             shared.overflows.load(Ordering::Relaxed) + shared.refused.load(Ordering::Relaxed),
         )
+    }
+
+    /// The latest error of the sound card since playback was opened, if
+    /// there was one. After some errors nothing more is played.
+    pub fn error(&self) -> Option<String> {
+        self.shared
+            .error
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .clone()
     }
 
     /// Times the sound card has asked for audio; it stands still if the
