@@ -7,8 +7,8 @@
 //! Nothing is rasterised on the CPU and nothing is uploaded when the overlay
 //! changes. The nodes are only recorded again when what they show changes.
 
-use crate::view::View;
-use crate::{format_hz, nice_step};
+use super::view::View;
+use crate::format::{format_hz, nice_step};
 use gtk::glib;
 use gtk::subclass::prelude::*;
 use gtk::{gdk, graphene, pango, prelude::*};
@@ -21,10 +21,18 @@ pub struct Scales {
     pub view: Option<View>,
     /// Levels at the bottom and top of the plot, in whole dBFS.
     pub db_range: (i32, i32),
-    /// Share of the height taken by the spectrum plot.
-    pub plot_fraction: f64,
+    /// Height of the spectrum plot in widget coordinates.
+    pub plot_height: f64,
     /// Horizontal pointer position in widget coordinates, if over the display.
     pub pointer_x: Option<f64>,
+}
+
+/// Distance in dB between level grid lines for a plot `range_db` high.
+fn level_step(range_db: f64) -> f64 {
+    [1.0, 2.0, 5.0, 10.0, 20.0]
+        .into_iter()
+        .find(|step| range_db / step <= 8.0)
+        .unwrap_or(50.0)
 }
 
 /// Text layouts kept between frames before the cache is emptied.
@@ -92,7 +100,7 @@ mod imp {
             let Some(view) = scales.view else { return };
             let widget = self.obj();
             let (width, height) = (widget.width() as f64, widget.height() as f64);
-            let plot_height = (height * scales.plot_fraction).floor();
+            let plot_height = scales.plot_height;
 
             let grid = gdk::RGBA::new(1.0, 1.0, 1.0, 0.10);
             let frequency_label = gdk::RGBA::new(1.0, 1.0, 1.0, 0.75);
@@ -115,10 +123,11 @@ mod imp {
                 freq += step;
             }
 
-            // Level grid every 20 dB.
+            // Level grid: a round step that gives at most eight divisions.
             let (db_min, db_max) = (scales.db_range.0 as f64, scales.db_range.1 as f64);
             if db_max > db_min {
-                let mut db = (db_max / 20.0).floor() * 20.0;
+                let step = level_step(db_max - db_min);
+                let mut db = (db_max / step).floor() * step;
                 while db > db_min {
                     let y = (db_max - db) / (db_max - db_min) * plot_height;
                     Self::line(snapshot, 0.0, y, width, 1.0, &grid);
@@ -132,7 +141,7 @@ mod imp {
                             &level_label,
                         );
                     }
-                    db -= 20.0;
+                    db -= step;
                 }
             }
 
@@ -189,5 +198,19 @@ impl ScaleOverlay {
 impl Default for ScaleOverlay {
     fn default() -> Self {
         ScaleOverlay::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn level_grid_follows_the_range() {
+        assert_eq!(level_step(130.0), 20.0);
+        assert_eq!(level_step(80.0), 10.0);
+        assert_eq!(level_step(40.0), 5.0);
+        assert_eq!(level_step(10.0), 2.0);
+        assert_eq!(level_step(200.0), 50.0);
     }
 }

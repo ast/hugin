@@ -5,16 +5,18 @@ use crate::open_device::OpenDevice;
 use crate::running_stream::RunningStream;
 use crate::spectrum_worker::SpectrumWorker;
 use crate::stream::{EngineSink, FanOut, FlowMode, SourceState};
-use crate::{AudioPacket, Joined, SpectrumRow, StateEvent};
+use crate::{AudioPacket, ClientCounters, Joined, SpectrumRow, StateEvent};
 use crossbeam_channel::{Receiver, select};
 use hugin_device::{Driver, SourceEvent};
 use hugin_plugin_api::Registry;
 use hugin_proto::{
-    ChannelConfig, ClientMsg, Command, DemodDesc, EngineState, ServerMsg, StateChange,
+    ChannelConfig, ClientMsg, ClientStats, Command, DemodDesc, EngineState, EngineStats, ServerMsg,
+    StateChange, StreamStats,
 };
 use hugin_types::{ChannelId, ClientId, DeviceArgs, ParamValue};
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Instant;
 use tokio::sync::{broadcast, mpsc};
 use tracing::{debug, info, warn};
 
@@ -38,12 +40,14 @@ const MAX_CHANNELS: usize = 8;
 
 struct ClientEntry {
     name: String,
+    counters: Arc<ClientCounters>,
     direct: mpsc::UnboundedSender<ServerMsg>,
 }
 
 /// Sole owner of the engine state and of the receiver. Runs on its own
 /// thread because device control calls block.
 pub(crate) struct Controller {
+    started: Instant,
     rx: Receiver<ControllerMsg>,
     drivers: Vec<Box<dyn Driver>>,
     plugins: Registry,
@@ -67,6 +71,7 @@ impl Controller {
         let (events, _) = broadcast::channel(EVENT_BACKLOG);
         let (rows, _) = broadcast::channel(ROW_BACKLOG);
         Controller {
+            started: Instant::now(),
             rx,
             drivers,
             plugins,
@@ -122,15 +127,10 @@ impl Controller {
             } => {
                 let client_id = ClientId(self.next_client);
                 self.next_client += 1;
-                let demods = self
-                    .plugins
-                    .demods()
-                    .map(|info| DemodDesc {
-                        id: info.id.into(),
-                        name: info.name.into(),
-                    })
-                    .collect();
+                let demods = self.demod_descs();
+                let counters = Arc::new(ClientCounters::default());
                 let joined = Joined {
+                    counters: Arc::clone(&counters),
                     client_id,
                     revision: self.revision,
                     snapshot: self.state.clone(),
@@ -140,7 +140,14 @@ impl Controller {
                 };
                 if reply.send(joined).is_ok() {
                     info!(client = %client_id, name, "client joined");
-                    self.clients.insert(client_id, ClientEntry { name, direct });
+                    self.clients.insert(
+                        client_id,
+                        ClientEntry {
+                            name,
+                            counters,
+                            direct,
+                        },
+                    );
                 }
             }
             ControllerMsg::Client { client, msg } => self.on_client_msg(client, msg),
@@ -176,6 +183,10 @@ impl Controller {
             | ClientMsg::Unsubscribe { .. }
             | ClientMsg::Report(_) => {}
             ClientMsg::Ping(value) => self.send_direct(client, ServerMsg::Pong(value)),
+            ClientMsg::Stats { req } => {
+                let stats = Box::new(self.stats());
+                self.send_direct(client, ServerMsg::Stats { req, stats });
+            }
         }
     }
 
@@ -292,6 +303,55 @@ impl Controller {
         }
     }
 
+    /// The engine's health in numbers, as of now.
+    fn stats(&self) -> EngineStats {
+        let mut clients: Vec<ClientStats> = self
+            .clients
+            .iter()
+            .map(|(&id, entry)| ClientStats {
+                id,
+                name: entry.name.clone(),
+                spectrum_rows_missed: entry.counters.spectrum_rows_missed(),
+                audio_packets_missed: entry.counters.audio_packets_missed(),
+            })
+            .collect();
+        clients.sort_by_key(|client| client.id);
+
+        let stream = self.stream().map(|stream| {
+            let mut workers = vec![stream.spectrum.meter().stats("spectrum".into())];
+            workers.extend(self.channels.iter().filter_map(|entry| {
+                let worker = entry.worker.as_ref()?;
+                Some(worker.meter().stats(format!("channel {}", entry.id)))
+            }));
+            StreamStats {
+                sample_rate: stream.state.sample_rate(),
+                delivered_samples: stream.state.delivered_samples(),
+                lost_samples: stream.state.lost_samples(),
+                workers,
+            }
+        });
+        EngineStats {
+            uptime_us: self.started.elapsed().as_micros() as u64,
+            clients,
+            stream,
+        }
+    }
+
+    /// The demodulators on offer, as clients are told of them.
+    fn demod_descs(&self) -> Vec<DemodDesc> {
+        self.plugins
+            .demods()
+            .map(|info| DemodDesc {
+                id: info.id.into(),
+                name: info.name.into(),
+                presets: self
+                    .plugins
+                    .demod(info.id)
+                    .map_or(Vec::new(), |entry| (entry.create)().presets()),
+            })
+            .collect()
+    }
+
     fn device_mut(&mut self) -> Result<&mut OpenDevice, String> {
         self.device
             .as_mut()
@@ -348,16 +408,25 @@ impl Controller {
         value: &ParamValue,
     ) -> Result<(), String> {
         let index = self.channel_index(channel)?;
-        self.channels[index]
+        let entry = &mut self.channels[index];
+        let accepted = entry
             .demod
             .set_param(id, value)
             .map_err(|err| err.to_string())?;
-        self.push_demod(index);
+        // The running demodulator makes the same change, without a break
+        // in what is heard.
+        if let Some(worker) = &entry.worker {
+            worker.send(ChannelCtl::Param {
+                id: id.to_string(),
+                value: accepted,
+            });
+        }
         self.commit_channel(origin, index);
         Ok(())
     }
 
-    /// Hands a running channel a copy of its demodulator as now configured.
+    /// Hands a running channel a copy of its demodulator, after a change of
+    /// mode.
     fn push_demod(&self, index: usize) {
         let entry = &self.channels[index];
         if let Some(worker) = &entry.worker {

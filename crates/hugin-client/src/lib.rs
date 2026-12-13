@@ -10,6 +10,7 @@ mod audio_sink;
 mod client;
 mod client_error;
 mod jitter_buffer;
+mod pcm;
 mod server_event;
 
 pub use async_stream::AsyncStream;
@@ -22,4 +23,5 @@ pub use audio_sink::AudioSink;
 pub use client::Client;
 pub use client_error::ClientError;
 pub use jitter_buffer::JitterBuffer;
+pub use pcm::{SAMPLE_RATE, decode_pcm16, write_wav};
 pub use server_event::ServerEvent;

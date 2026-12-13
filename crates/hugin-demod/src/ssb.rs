@@ -1,13 +1,16 @@
-use crate::FILTER_ATTENUATION_DB;
-use crate::setting::Setting;
+use crate::setting::{Setting, preset};
+use crate::shape::Shape;
+use crate::{FILTER_ATTENUATION_DB, FILTER_FADE_S};
 use hugin_dsp::design::kaiser::kaiser_bandpass;
 use hugin_dsp::{ComplexFir, Stage};
 use hugin_plugin_api::{DemodInfo, Demodulator, PluginError};
-use hugin_types::{ParamDesc, ParamValue};
+use hugin_types::{FilterPreset, ParamDesc, ParamRole, ParamValue};
 use num_complex::Complex32;
 
 const RATE: u32 = 12_000;
-const TRANSITION_HZ: f64 = 300.0;
+/// Width of the filter's edges for a sharp, normal and soft shape, in Hz.
+const TRANSITION_HZ: [f64; 3] = [100.0, 200.0, 400.0];
+const FADE: usize = (RATE as f64 * FILTER_FADE_S) as usize;
 const LOW_CUT: Setting = Setting {
     id: "low_cut",
     label: "Low cut",
@@ -15,6 +18,7 @@ const LOW_CUT: Setting = Setting {
     max: 1000.0,
     step: 50.0,
     default: 150.0,
+    role: Some(ParamRole::PassbandInner),
 };
 const HIGH_CUT: Setting = Setting {
     id: "high_cut",
@@ -22,7 +26,8 @@ const HIGH_CUT: Setting = Setting {
     min: 1500.0,
     max: 4500.0,
     step: 50.0,
-    default: 2800.0,
+    default: 2850.0,
+    role: Some(ParamRole::PassbandOuter),
 };
 
 /// Single sideband: the channel frequency is the suppressed carrier, and the
@@ -32,6 +37,7 @@ pub struct Ssb {
     upper: bool,
     low_cut: f64,
     high_cut: f64,
+    shape: Shape,
     filter: ComplexFir,
     filtered: Vec<Complex32>,
 }
@@ -61,10 +67,11 @@ impl Ssb {
             upper,
             low_cut: LOW_CUT.default,
             high_cut: HIGH_CUT.default,
+            shape: Shape::default(),
             filter: ComplexFir::new(vec![Complex32::new(1.0, 0.0)]),
             filtered: Vec::new(),
         };
-        ssb.design();
+        ssb.filter = ComplexFir::new(ssb.taps());
         ssb
     }
 
@@ -76,15 +83,17 @@ impl Ssb {
         }
     }
 
-    fn design(&mut self) {
+    /// The filter for the current settings. Its length, and with it its
+    /// delay, depends on the shape alone.
+    fn taps(&self) -> Vec<Complex32> {
         let (lo, hi) = self.edges();
-        self.filter = ComplexFir::new(kaiser_bandpass(
+        kaiser_bandpass(
             RATE as f64,
             lo,
             hi,
-            TRANSITION_HZ,
+            self.shape.pick(TRANSITION_HZ),
             FILTER_ATTENUATION_DB,
-        ));
+        )
     }
 }
 
@@ -97,21 +106,40 @@ impl Demodulator for Ssb {
         vec![
             LOW_CUT.describe(self.low_cut),
             HIGH_CUT.describe(self.high_cut),
+            self.shape.describe(),
         ]
+    }
+
+    fn presets(&self) -> Vec<FilterPreset> {
+        // Named by the width passed. The narrow ones give up the lows,
+        // which carry little of what makes speech understood.
+        [
+            ("1.8 k", 300.0, 2100.0),
+            ("2.4 k", 200.0, 2600.0),
+            ("2.7 k", 150.0, 2850.0),
+            ("3.0 k", 100.0, 3100.0),
+            ("4.0 k", 50.0, 4050.0),
+        ]
+        .into_iter()
+        .map(|(label, low, high)| preset(label, &[(&LOW_CUT, low), (&HIGH_CUT, high)]))
+        .collect()
     }
 
     fn set_param(&mut self, id: &str, value: &ParamValue) -> Result<ParamValue, PluginError> {
         let set = if id == LOW_CUT.id {
             self.low_cut = LOW_CUT.accept(value)?;
-            self.low_cut
+            ParamValue::Float(self.low_cut)
         } else if id == HIGH_CUT.id {
             self.high_cut = HIGH_CUT.accept(value)?;
-            self.high_cut
+            ParamValue::Float(self.high_cut)
+        } else if id == Shape::ID {
+            self.shape = Shape::accept(value)?;
+            self.shape.param_value()
         } else {
             return Err(PluginError::UnknownParam(id.into()));
         };
-        self.design();
-        Ok(ParamValue::Float(set))
+        self.filter.set_taps(self.taps(), FADE);
+        Ok(set)
     }
 
     fn passband(&self) -> (f32, f32) {
@@ -175,12 +203,44 @@ mod tests {
     }
 
     #[test]
+    fn the_filter_a_channel_starts_with_is_a_preset() {
+        let usb = Ssb::upper();
+        let params = usb.params();
+        let current = params.iter().map(|(desc, value)| (desc.id.as_str(), value));
+        let presets = usb.presets();
+        let active = presets
+            .iter()
+            .position(|preset| preset.matches(current.clone()));
+        assert_eq!(
+            active.map(|index| presets[index].label.as_str()),
+            Some("2.7 k")
+        );
+    }
+
+    #[test]
+    fn presets_can_be_set() {
+        let mut lsb = Ssb::lower();
+        for preset in lsb.presets() {
+            for (id, value) in &preset.values {
+                // Every value is within its setting's range.
+                assert_eq!(
+                    lsb.set_param(id, value).as_ref(),
+                    Ok(value),
+                    "{}",
+                    preset.label
+                );
+            }
+        }
+        assert_eq!(lsb.passband(), (-4050.0, -50.0));
+    }
+
+    #[test]
     fn cut_settings_move_the_passband() {
         let mut usb = Ssb::upper();
         let mut lsb = Ssb::lower();
-        assert_eq!(usb.passband(), (150.0, 2800.0));
-        assert_eq!(lsb.passband(), (-2800.0, -150.0));
-        assert_eq!(usb.params().len(), 2);
+        assert_eq!(usb.passband(), (150.0, 2850.0));
+        assert_eq!(lsb.passband(), (-2850.0, -150.0));
+        assert_eq!(usb.params().len(), 3);
 
         assert_eq!(
             usb.set_param("high_cut", &ParamValue::Float(2000.0)),

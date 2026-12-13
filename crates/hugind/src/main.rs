@@ -1,5 +1,8 @@
 //! The Hugin engine daemon.
 
+mod announcement;
+
+use announcement::Announcement;
 use anyhow::{Context, Result, anyhow};
 use clap::Parser;
 use hugin_dev_sim::SimDriver;
@@ -10,7 +13,7 @@ use hugin_types::DeviceArgs;
 use std::path::PathBuf;
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
-use tracing::info;
+use tracing::{info, warn};
 
 #[derive(Debug, Parser)]
 #[command(version, about = "Hugin SDR engine daemon")]
@@ -26,6 +29,13 @@ struct Args {
     /// Without it the engine waits for a client to open a device.
     #[arg(long, value_name = "DEVICE")]
     device: Option<DeviceArgs>,
+
+    /// Announce the engine on the local network by mDNS, under NAME or
+    /// else this machine's name, so that clients can find it. Needs a TCP
+    /// listener. Remember that anyone who can reach that port controls
+    /// the engine.
+    #[arg(long, value_name = "NAME", num_args = 0..=1)]
+    announce: Option<Option<String>>,
 }
 
 /// The receiver backends built into this daemon.
@@ -38,7 +48,11 @@ fn drivers() -> Vec<Box<dyn Driver>> {
 
 fn main() -> Result<()> {
     let args = Args::parse();
+    // RUST_LOG chooses what is logged, for example `hugin_engine=debug`.
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
     tracing_subscriber::fmt()
+        .with_env_filter(filter)
         .with_writer(std::io::stderr)
         .init();
 
@@ -61,6 +75,8 @@ async fn run(args: Args) -> Result<()> {
 
     let engine = Engine::start(drivers(), hugin_plugins::registry());
     let mut socket_files: Vec<PathBuf> = Vec::new();
+    let mut tcp_ports: Vec<u16> = Vec::new();
+    let mut reachable_from_outside = false;
     for endpoint in &endpoints {
         match endpoint {
             Endpoint::Unix(path) => {
@@ -73,11 +89,33 @@ async fn run(args: Args) -> Result<()> {
                 let listener = TcpListener::bind(addr.as_str())
                     .await
                     .with_context(|| format!("could not listen on {endpoint}"))?;
+                let local = listener.local_addr()?;
+                tcp_ports.push(local.port());
+                reachable_from_outside |= !local.ip().is_loopback();
                 tokio::spawn(serve_tcp(listener, engine.handle()));
             }
         }
         info!(%endpoint, "listening");
     }
+
+    // Held until shutdown; dropping it withdraws the announcement.
+    let _announcement = match args.announce {
+        None => None,
+        Some(_) if tcp_ports.is_empty() => {
+            return Err(anyhow!(
+                "--announce needs a TCP listener: add --listen tcp:HOST:PORT"
+            ));
+        }
+        Some(name) => {
+            let name = name.unwrap_or_else(announcement::hostname);
+            let announcement = Announcement::start(&name, &tcp_ports)?;
+            info!(name, ports = ?tcp_ports, "announced by mDNS");
+            if !reachable_from_outside {
+                warn!("announced, but only listening on this machine: others will not get through");
+            }
+            Some(announcement)
+        }
+    };
 
     if let Some(device) = args.device {
         let handle = engine.handle();

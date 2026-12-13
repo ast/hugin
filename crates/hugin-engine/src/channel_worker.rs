@@ -1,29 +1,34 @@
 use crate::AudioPacket;
 use crate::stream::{FrameFlags, IqFrame, Tap};
+use crate::worker_meter::WorkerMeter;
 use crossbeam_channel::{Sender, select};
 use hugin_dsp::{Agc, Ddc, Interpolator, Stage};
 use hugin_plugin_api::Demodulator;
-use hugin_types::StreamTime;
+use hugin_types::{ParamValue, StreamTime};
 use num_complex::Complex32;
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use tokio::sync::broadcast;
-use tracing::warn;
+use tracing::{debug, warn};
 
 /// What the controller tells a running channel.
 pub(crate) enum ChannelCtl {
     /// New channel frequency, absolute Hz.
     Freq(f64),
-    /// A new demodulator, or the same one with changed settings.
+    /// Another demodulator. What is heard starts afresh.
     Demod {
         demod: Box<dyn Demodulator>,
         channel_rate: u32,
     },
+    /// A changed setting of the running demodulator, with the value the
+    /// controller's copy accepted. What is heard carries on.
+    Param { id: String, value: ParamValue },
 }
 
 /// The thread that turns wideband IQ into one channel's audio. Dropping the
 /// handle stops it.
 pub(crate) struct ChannelWorker {
+    meter: Arc<WorkerMeter>,
     ctl: Option<Sender<ChannelCtl>>,
     thread: Option<JoinHandle<()>>,
 }
@@ -37,6 +42,8 @@ impl ChannelWorker {
         audio: broadcast::Sender<Arc<AudioPacket>>,
     ) -> ChannelWorker {
         let (ctl, ctl_rx) = crossbeam_channel::unbounded();
+        let meter = WorkerMeter::new(Arc::clone(&tap.dropped));
+        let worker_meter = Arc::clone(&meter);
         let thread = thread::Builder::new()
             .name("hugin-channel".into())
             .spawn(move || {
@@ -44,7 +51,10 @@ impl ChannelWorker {
                 loop {
                     select! {
                         recv(tap.receiver()) -> frame => match frame {
-                            Ok(frame) => chain.on_frame(&frame),
+                            Ok(frame) => {
+                                let _work = worker_meter.work();
+                                chain.on_frame(&frame);
+                            }
                             // The stream ended.
                             Err(_) => break,
                         },
@@ -53,6 +63,7 @@ impl ChannelWorker {
                             Ok(ChannelCtl::Demod { demod, channel_rate }) => {
                                 chain.set_demod(demod, channel_rate)
                             }
+                            Ok(ChannelCtl::Param { id, value }) => chain.set_param(&id, &value),
                             // The channel was removed.
                             Err(_) => break,
                         },
@@ -61,9 +72,15 @@ impl ChannelWorker {
             })
             .expect("failed to spawn a channel thread");
         ChannelWorker {
+            meter,
             ctl: Some(ctl),
             thread: Some(thread),
         }
+    }
+
+    /// What the thread costs.
+    pub(crate) fn meter(&self) -> &WorkerMeter {
+        &self.meter
     }
 
     pub(crate) fn send(&self, msg: ChannelCtl) {
@@ -105,7 +122,13 @@ struct Chain {
     resync: bool,
     /// The next packet does not continue the previous one.
     discontinuity: bool,
+    /// Samples of 48 kHz audio produced since the last fresh start, as far
+    /// as the fade-in cares.
+    faded_in: usize,
 }
+
+/// Length of the fade-in after a fresh start, in 48 kHz samples: 10 ms.
+const FADE_IN: usize = 480;
 
 impl Chain {
     fn new(
@@ -130,6 +153,7 @@ impl Chain {
             clock_us: 0,
             resync: true,
             discontinuity: true,
+            faded_in: 0,
         }
     }
 
@@ -145,6 +169,15 @@ impl Chain {
         self.resync = true;
     }
 
+    /// Changes a setting of the running demodulator. Nothing is reset: the
+    /// demodulator makes the change without a break in the audio.
+    fn set_param(&mut self, id: &str, value: &ParamValue) {
+        if let Err(err) = self.demod.set_param(id, value) {
+            // The controller's copy accepted the same value.
+            warn!(%err, "a running demodulator refused a setting");
+        }
+    }
+
     fn on_frame(&mut self, frame: &IqFrame) {
         let rate = frame.sample_rate;
         if self
@@ -153,7 +186,16 @@ impl Chain {
             .is_none_or(|ddc| ddc.plan().input_rate != rate)
         {
             match Ddc::new(rate, self.channel_rate as f64) {
-                Ok(ddc) => self.ddc = Some(ddc),
+                Ok(ddc) => {
+                    debug!(
+                        input_rate = rate,
+                        channel_rate = self.channel_rate,
+                        stages = ddc.plan().halfband_stages,
+                        mads = ddc.mads(),
+                        "channel decimator built"
+                    );
+                    self.ddc = Some(ddc);
+                }
                 Err(err) => {
                     // The controller only starts channels the receiver's
                     // rate can carry, so this is not expected.
@@ -184,6 +226,7 @@ impl Chain {
             self.clock_us = frame.time().as_micros();
             self.resync = false;
             self.discontinuity = true;
+            self.faded_in = 0;
         }
         if ddc.offset() != offset {
             ddc.set_offset(offset);
@@ -194,8 +237,19 @@ impl Chain {
         self.demodulated.clear();
         self.demod.process(&self.iq, &mut self.demodulated);
         self.agc.process(&mut self.demodulated);
+        let produced = self.pending.len();
         self.interpolator
             .process(&self.demodulated, &mut self.pending);
+        // After a fresh start the filters fill from silence; a fade-in
+        // keeps that from being heard as a click.
+        for sample in &mut self.pending[produced..] {
+            if self.faded_in >= FADE_IN {
+                break;
+            }
+            let position = self.faded_in as f32 / FADE_IN as f32;
+            *sample *= 0.5 - 0.5 * (std::f32::consts::PI * position).cos();
+            self.faded_in += 1;
+        }
 
         while self.pending.len() >= AudioPacket::SAMPLES {
             let samples: Vec<f32> = self.pending.drain(..AudioPacket::SAMPLES).collect();

@@ -134,6 +134,23 @@ impl Ddc {
         &self.plan
     }
 
+    /// Filter multiplications per second of signal, the usual measure of
+    /// what a decimator costs. Each half-band stage counts the taps it
+    /// really multiplies by, at its output rate; the resampler counts its
+    /// two branches. The mixer is not included.
+    pub fn mads(&self) -> f64 {
+        let mut rate = self.plan.input_rate;
+        let mut total = 0.0;
+        for halfband in &self.halfbands {
+            rate /= 2.0;
+            total += halfband.multiplications() as f64 * rate;
+        }
+        if let Some(resampler) = &self.resampler {
+            total += 2.0 * resampler.taps() as f64 * self.plan.output_rate;
+        }
+        total
+    }
+
     /// The channel's centre relative to the centre of the input, in Hz.
     pub fn offset(&self) -> f64 {
         self.offset_hz
@@ -190,6 +207,40 @@ mod tests {
 
     const OUT_RATE: f64 = 12_000.0;
     const MEASURED: usize = 2048;
+
+    #[test]
+    fn many_short_stages_cost_far_less_than_one_long_one() {
+        let ddc = Ddc::new(768_000.0, OUT_RATE).unwrap();
+        assert_eq!(ddc.plan().halfband_stages, 6);
+        // One filter doing the same would need a transition band from the
+        // edge of the usable band to its mirror image, 2400 Hz wide at the
+        // input rate, and be run once per output sample.
+        let single_taps = crate::design::fred_harris_taps(80.0, 2400.0, 768_000.0);
+        let single = single_taps as f64 * OUT_RATE;
+        assert!(
+            ddc.mads() < single / 3.0,
+            "{} multiplications per second, against {single} for one stage",
+            ddc.mads()
+        );
+
+        // And the equiripple stages cost no more than window designs.
+        let protected = USABLE * OUT_RATE / 2.0;
+        let mut rate = 768_000.0;
+        let mut window = 0.0;
+        for _ in 0..6 {
+            let transition = (0.5 - 2.0 * protected / rate).min(0.45);
+            let stage = HalfbandDecimator::<Complex32>::design_kaiser(transition, 80.0);
+            rate /= 2.0;
+            window += stage.multiplications() as f64 * rate;
+        }
+        assert!(ddc.mads() <= window, "{} against {window}", ddc.mads());
+        println!(
+            "768 kS/s to 12 kS/s: {:.2} M multiplications/s equiripple, {:.2} M Kaiser, {:.2} M single stage",
+            ddc.mads() / 1e6,
+            window / 1e6,
+            single / 1e6
+        );
+    }
 
     /// Runs tones, given as offsets from the channel centre, through a DDC
     /// tuned `channel_offset` away from the input centre, and returns the

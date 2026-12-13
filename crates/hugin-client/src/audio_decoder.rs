@@ -8,7 +8,7 @@ pub enum AudioDecoder {
 
 impl AudioDecoder {
     /// Samples per second of everything the engine sends.
-    pub const SAMPLE_RATE: u32 = 48_000;
+    pub const SAMPLE_RATE: u32 = crate::pcm::SAMPLE_RATE;
 
     /// Longest Opus frame: 120 ms.
     const MAX_FRAME: usize = 5760;
@@ -26,15 +26,7 @@ impl AudioDecoder {
     /// cannot be decoded adds nothing.
     pub fn decode(&mut self, payload: &[u8], out: &mut Vec<f32>) {
         match self {
-            AudioDecoder::Pcm16 => {
-                out.extend(
-                    payload
-                        .as_chunks::<2>()
-                        .0
-                        .iter()
-                        .map(|b| i16::from_le_bytes(*b) as f32 / 32768.0),
-                );
-            }
+            AudioDecoder::Pcm16 => crate::pcm::decode_pcm16(payload, out),
             AudioDecoder::Opus(decoder) => {
                 let start = out.len();
                 out.resize(start + Self::MAX_FRAME, 0.0);

@@ -3,6 +3,7 @@
 mod am;
 mod cw;
 mod setting;
+mod shape;
 mod ssb;
 #[cfg(test)]
 mod testutil;
@@ -13,8 +14,13 @@ pub use ssb::Ssb;
 
 use hugin_plugin_api::Registry;
 
-/// Stop-band attenuation of the channel filters.
-const FILTER_ATTENUATION_DB: f64 = 60.0;
+/// Stop-band attenuation of the channel filters: as much as the decimation
+/// before them leaves of what lies outside the channel.
+const FILTER_ATTENUATION_DB: f64 = 80.0;
+
+/// Time over which a channel filter moves to a new setting, in seconds.
+/// Long enough not to click, short enough to follow a dragged control.
+const FILTER_FADE_S: f64 = 0.010;
 
 /// Adds this crate's demodulators to a registry.
 pub fn register(registry: &mut Registry) {

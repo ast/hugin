@@ -233,6 +233,7 @@ fn gain_param(
             live: true,
             ..ParamFlags::default()
         },
+        role: None,
     }
 }
 

@@ -1,5 +1,6 @@
 use crate::Stage;
 use crate::design::kaiser::{kaiser_beta, kaiser_lowpass, kaiser_taps};
+use crate::design::remez::equiripple_halfband;
 use std::ops::{Add, Mul};
 
 /// Decimate-by-two with a half-band FIR.
@@ -50,15 +51,40 @@ impl<T: Copy + Default> HalfbandDecimator<T> {
         decimator
     }
 
-    /// Designs a half-band filter with a Kaiser window.
+    /// Designs the shortest half-band filter for a transition width and a
+    /// stopband attenuation.
     ///
     /// `transition` is the width of the transition band as a fraction of the
     /// input sample rate, centred on a quarter of it: the passband ends at
     /// `0.25 - transition/2` and the stopband starts at `0.25 + transition/2`.
     /// `att_db` is the stopband attenuation, which the result is checked
-    /// against: Kaiser's formulas are estimates and fall a few dB short for
-    /// very short filters, so the design target is raised until it is met.
+    /// against.
+    ///
+    /// The design is equiripple, which is optimal. Should that fail, a
+    /// Kaiser window design of the same specification is used.
     pub fn design(transition: f64, att_db: f64) -> Self {
+        assert!(
+            transition > 0.0 && transition < 0.5,
+            "transition must be within (0, 0.5)"
+        );
+        let stop_edge = 0.25 + transition / 2.0;
+        // The window design is the yardstick: the optimal one is never
+        // longer.
+        let window = Self::design_kaiser(transition, att_db);
+        // A little is kept in hand for the rounding of the taps to `f32`.
+        let optimal = equiripple_halfband(transition, att_db + 0.5, window.len())
+            .map(|taps| taps.iter().map(|&tap| tap as f32).collect::<Vec<f32>>())
+            .filter(|taps| stopband_db(taps, stop_edge) <= -att_db);
+        match optimal {
+            Some(taps) => Self::new(&taps),
+            None => window,
+        }
+    }
+
+    /// Designs a half-band filter with a Kaiser window. Kaiser's formulas
+    /// are estimates and fall a few dB short for very short filters, so the
+    /// design target is raised until `att_db` is met.
+    pub fn design_kaiser(transition: f64, att_db: f64) -> Self {
         assert!(
             transition > 0.0 && transition < 0.5,
             "transition must be within (0, 0.5)"
@@ -72,6 +98,12 @@ impl<T: Copy + Default> HalfbandDecimator<T> {
             }
             target += 1.0;
         }
+    }
+
+    /// Multiplications per output sample: one for each pair of equal taps
+    /// and one for the centre tap.
+    pub fn multiplications(&self) -> usize {
+        self.half.len() + 1
     }
 
     /// Full filter length, zeros included.

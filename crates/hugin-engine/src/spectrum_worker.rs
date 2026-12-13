@@ -2,6 +2,7 @@ use crate::SpectrumRow;
 use crate::controller::ROW_BACKLOG;
 use crate::stream::{FrameFlags, Tap};
 use crate::windower::Windower;
+use crate::worker_meter::WorkerMeter;
 use crossbeam_channel::RecvTimeoutError;
 use hugin_buf::SharedBufferPool;
 use hugin_dsp::spectrum::{Analyzer, Window};
@@ -21,6 +22,7 @@ const POOL_MARGIN: usize = 6;
 /// The thread that turns wideband IQ into spectrum rows. Dropping the handle
 /// stops it.
 pub(crate) struct SpectrumWorker {
+    meter: Arc<WorkerMeter>,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
@@ -33,14 +35,22 @@ impl SpectrumWorker {
     ) -> SpectrumWorker {
         let stop = Arc::new(AtomicBool::new(false));
         let stop_flag = Arc::clone(&stop);
+        let meter = WorkerMeter::new(Arc::clone(&tap.dropped));
+        let worker_meter = Arc::clone(&meter);
         let thread = thread::Builder::new()
             .name("hugin-spectrum".into())
-            .spawn(move || run(tap, config, rows, stop_flag))
+            .spawn(move || run(tap, config, rows, stop_flag, &worker_meter))
             .expect("failed to spawn the spectrum thread");
         SpectrumWorker {
+            meter,
             stop,
             thread: Some(thread),
         }
+    }
+
+    /// What the thread costs.
+    pub(crate) fn meter(&self) -> &WorkerMeter {
+        &self.meter
     }
 }
 
@@ -75,6 +85,7 @@ fn run(
     config: SpectrumConfig,
     rows: broadcast::Sender<Arc<SpectrumRow>>,
     stop: Arc<AtomicBool>,
+    meter: &WorkerMeter,
 ) {
     let size = config.fft_size as usize;
     let pool = SharedBufferPool::<f32>::new(ROW_BACKLOG + POOL_MARGIN, size);
@@ -88,6 +99,7 @@ fn run(
             Err(RecvTimeoutError::Timeout) => continue,
             Err(RecvTimeoutError::Disconnected) => break,
         };
+        let _work = meter.work();
         let rate = frame.sample_rate;
 
         if for_rate.as_ref().is_none_or(|state| state.rate != rate) {

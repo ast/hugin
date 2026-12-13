@@ -1,4 +1,4 @@
-use crate::{StateChange, SubInfo, Telemetry, TimeAnchor};
+use crate::{EngineStats, StateChange, SubInfo, TimeAnchor};
 use hugin_types::{ClientId, PluginEvent};
 use serde::{Deserialize, Serialize};
 
@@ -21,7 +21,8 @@ pub enum ServerMsg {
         sub: u32,
         result: Result<SubInfo, String>,
     },
-    /// The engine dropped `missed` items of a subscription for this client.
+    /// The engine skipped `missed` items of a subscription for this client,
+    /// which was not taking them fast enough.
     Gap {
         sub: u32,
         missed: u32,
@@ -30,7 +31,11 @@ pub enum ServerMsg {
         sub: u32,
         event: PluginEvent,
     },
-    Telemetry(Telemetry),
+    /// The answer to `ClientMsg::Stats`.
+    Stats {
+        req: u32,
+        stats: Box<EngineStats>,
+    },
     Time(TimeAnchor),
     Pong(u64),
 }

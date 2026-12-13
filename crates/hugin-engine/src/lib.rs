@@ -9,6 +9,7 @@ mod audio_packet;
 mod audio_sub;
 mod channel_entry;
 mod channel_worker;
+mod client_counters;
 mod conn_error;
 mod connection;
 mod controller;
@@ -26,8 +27,10 @@ mod spectrum_worker;
 mod state_event;
 pub mod stream;
 mod windower;
+mod worker_meter;
 
 pub use audio_packet::AudioPacket;
+pub use client_counters::ClientCounters;
 pub use conn_error::ConnError;
 pub use connection::run_connection;
 pub use engine::Engine;

@@ -10,6 +10,18 @@ pub enum ParamValue {
 }
 
 impl ParamValue {
+    /// A value as a person types it: a number, `true` or `false`, or
+    /// otherwise a word.
+    pub fn from_text(text: &str) -> ParamValue {
+        if let Ok(number) = text.parse::<f64>() {
+            ParamValue::Float(number)
+        } else if let Ok(on) = text.parse::<bool>() {
+            ParamValue::Bool(on)
+        } else {
+            ParamValue::Str(text.to_string())
+        }
+    }
+
     pub fn as_bool(&self) -> Option<bool> {
         match self {
             ParamValue::Bool(v) => Some(*v),
@@ -38,5 +50,21 @@ impl ParamValue {
             ParamValue::Str(v) => Some(v),
             _ => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn values_as_typed() {
+        assert_eq!(ParamValue::from_text("2400"), ParamValue::Float(2400.0));
+        assert_eq!(ParamValue::from_text("-3.5"), ParamValue::Float(-3.5));
+        assert_eq!(ParamValue::from_text("true"), ParamValue::Bool(true));
+        assert_eq!(
+            ParamValue::from_text("sharp"),
+            ParamValue::Str("sharp".into())
+        );
     }
 }

@@ -1,12 +1,18 @@
-use crate::FILTER_ATTENUATION_DB;
-use crate::setting::Setting;
+use crate::setting::{Setting, preset};
+use crate::shape::Shape;
+use crate::{FILTER_ATTENUATION_DB, FILTER_FADE_S};
 use hugin_dsp::design::kaiser::kaiser_bandpass;
 use hugin_dsp::{ComplexFir, Mixer, Stage};
 use hugin_plugin_api::{DemodInfo, Demodulator, PluginError};
-use hugin_types::{ParamDesc, ParamValue};
+use hugin_types::{FilterPreset, ParamDesc, ParamRole, ParamValue};
 use num_complex::Complex32;
 
 const RATE: u32 = 12_000;
+/// Width of the filter's edges for a sharp, normal and soft shape, in Hz.
+/// A bandwidth narrower than this gives a rounded passband, which rings
+/// less on keying.
+const TRANSITION_HZ: [f64; 3] = [50.0, 100.0, 200.0];
+const FADE: usize = (RATE as f64 * FILTER_FADE_S) as usize;
 const BANDWIDTH: Setting = Setting {
     id: "bandwidth",
     label: "Bandwidth",
@@ -14,6 +20,7 @@ const BANDWIDTH: Setting = Setting {
     max: 2000.0,
     step: 50.0,
     default: 500.0,
+    role: Some(ParamRole::PassbandWidth),
 };
 const PITCH: Setting = Setting {
     id: "pitch",
@@ -22,6 +29,7 @@ const PITCH: Setting = Setting {
     max: 1200.0,
     step: 10.0,
     default: 700.0,
+    role: None,
 };
 
 /// Morse code: the channel frequency is the signal's carrier, which is heard
@@ -30,6 +38,7 @@ const PITCH: Setting = Setting {
 pub struct Cw {
     bandwidth: f64,
     pitch: f64,
+    shape: Shape,
     filter: ComplexFir,
     /// Moves the filtered carrier from 0 Hz up to the pitch.
     bfo: Mixer,
@@ -48,24 +57,25 @@ impl Cw {
         Cw {
             bandwidth: BANDWIDTH.default,
             pitch: PITCH.default,
-            filter: Self::filter(BANDWIDTH.default),
+            shape: Shape::default(),
+            filter: ComplexFir::new(Self::taps(BANDWIDTH.default, Shape::default())),
             bfo: Mixer::new(PITCH.default, RATE as f64),
             filtered: Vec::new(),
             shifted: Vec::new(),
         }
     }
 
-    fn filter(bandwidth: f64) -> ComplexFir {
+    /// The filter for these settings. Its length, and with it its delay,
+    /// depends on the shape alone.
+    fn taps(bandwidth: f64, shape: Shape) -> Vec<Complex32> {
         let half = bandwidth / 2.0;
-        // Narrow filters get proportionally steep skirts.
-        let transition = (bandwidth / 2.0).clamp(50.0, 300.0);
-        ComplexFir::new(kaiser_bandpass(
+        kaiser_bandpass(
             RATE as f64,
             -half,
             half,
-            transition,
+            shape.pick(TRANSITION_HZ),
             FILTER_ATTENUATION_DB,
-        ))
+        )
     }
 }
 
@@ -83,15 +93,35 @@ impl Demodulator for Cw {
     fn params(&self) -> Vec<(ParamDesc, ParamValue)> {
         vec![
             BANDWIDTH.describe(self.bandwidth),
+            self.shape.describe(),
             PITCH.describe(self.pitch),
         ]
+    }
+
+    fn presets(&self) -> Vec<FilterPreset> {
+        [
+            ("50", 50.0),
+            ("100", 100.0),
+            ("250", 250.0),
+            ("500", 500.0),
+            ("1 k", 1000.0),
+        ]
+        .into_iter()
+        .map(|(label, width)| preset(label, &[(&BANDWIDTH, width)]))
+        .collect()
     }
 
     fn set_param(&mut self, id: &str, value: &ParamValue) -> Result<ParamValue, PluginError> {
         if id == BANDWIDTH.id {
             self.bandwidth = BANDWIDTH.accept(value)?;
-            self.filter = Self::filter(self.bandwidth);
+            self.filter
+                .set_taps(Self::taps(self.bandwidth, self.shape), FADE);
             Ok(ParamValue::Float(self.bandwidth))
+        } else if id == Shape::ID {
+            self.shape = Shape::accept(value)?;
+            self.filter
+                .set_taps(Self::taps(self.bandwidth, self.shape), FADE);
+            Ok(self.shape.param_value())
         } else if id == PITCH.id {
             self.pitch = PITCH.accept(value)?;
             self.bfo.set_shift(self.pitch, RATE as f64);
@@ -130,6 +160,28 @@ impl Demodulator for Cw {
 mod tests {
     use super::*;
     use crate::testutil::{level_db, tones};
+
+    #[test]
+    fn presets_fit_the_settings() {
+        let mut demod = Cw::new();
+        let presets = demod.presets();
+        let params = demod.params();
+        let current = params.iter().map(|(desc, value)| (desc.id.as_str(), value));
+        // The filter a channel starts with is one of them.
+        let active = presets
+            .iter()
+            .position(|preset| preset.matches(current.clone()));
+        assert_eq!(
+            active.map(|index| presets[index].label.as_str()),
+            Some("500")
+        );
+        // And every value is within its setting's range.
+        for preset in &presets {
+            for (id, value) in &preset.values {
+                assert_eq!(demod.set_param(id, value).as_ref(), Ok(value));
+            }
+        }
+    }
 
     fn demodulate(mut cw: Cw, iq_tones: &[(f64, f64)]) -> Vec<f32> {
         let iq = tones(iq_tones, RATE as f64, 12_000);

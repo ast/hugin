@@ -23,6 +23,13 @@ pub enum ClientMsg {
         sub: u32,
     },
     Report(ReceiverReport),
-    /// Echoed back as `ServerMsg::Pong` with the same value.
+    /// Echoed back as `ServerMsg::Pong` with the same value, by the
+    /// connection itself: measures the way there and back.
     Ping(u64),
+    /// Asks for the engine's statistics. `req` is chosen by the client and
+    /// echoed in `ServerMsg::Stats`. Answered by the engine's controller, so
+    /// the time it takes also tells how busy that is.
+    Stats {
+        req: u32,
+    },
 }

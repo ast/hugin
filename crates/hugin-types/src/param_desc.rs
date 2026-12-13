@@ -1,4 +1,4 @@
-use crate::{ParamFlags, ParamKind, ParamValue};
+use crate::{ParamFlags, ParamKind, ParamRole, ParamValue};
 use serde::{Deserialize, Serialize};
 
 /// Describes one setting of a device, demodulator or plugin, so that clients
@@ -13,4 +13,7 @@ pub struct ParamDesc {
     pub default: ParamValue,
     pub unit: Option<String>,
     pub flags: ParamFlags,
+    /// What the parameter means to a client that can do more with it than
+    /// show a control, if anything.
+    pub role: Option<ParamRole>,
 }

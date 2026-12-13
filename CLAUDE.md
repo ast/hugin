@@ -15,6 +15,7 @@ build outside it.
     cargo run -p hugind -- --device airspyhf  # engine with an Airspy HF+
     cargo run -p hugin-gtk                    # spectrum, waterfall, click to tune, audio
     cargo run -p hugin-ctl -- hello           # state snapshot; see --help for more
+    cargo run -p hugin-ctl -- stats --seconds 1   # load of each DSP thread, drops
 
 Hardware tests are ignored by default:
 `cargo test -p hugin-dev-airspyhf -- --ignored` needs an Airspy HF+ that no
@@ -25,8 +26,62 @@ Outside direnv: `nix develop -c cargo test --workspace`.
 To check the GUI without putting a window on the desktop,
 `scripts/gui-screenshot.sh out.png [hugin-gtk args]` runs engine, simulator
 and client in a headless sway and saves a screenshot, without sound.
+`scripts/gui-actions-test.sh [DIR]` drives the client through its actions over
+D-Bus in the same kind of headless session and checks the results from the
+engine's side; with a directory it also saves screenshots, one of them with
+the context menu up. Neither pointer nor keyboard input can be injected
+there, so what needs a real click or key press is checked by hand.
 `hugin-ctl listen N --volume 0 --seconds 4` exercises the sound-card path
 silently; `hugin-ctl audio N --wav FILE` records a channel for analysis.
+
+## Measuring with the MCP server
+
+`.mcp.json` registers `hugin` (started by `scripts/hugin-mcp.sh`). Prefer its
+tools over ad-hoc scripts when checking a change against a running engine:
+
+- `engines`, `state` — what is running where.
+- `device`, `channel`, `spectrum_config` — control.
+- `measure_audio` — records a channel and reports levels, tones, clicks and
+  packet gaps; `changes` makes timed setting changes during the recording,
+  which is how "does this click?" is answered in one call.
+- `measure_spectrum` — noise floor, peaks, level at given frequencies.
+- `stats`, `ping`, `benchmark` — the engine's own load, drops and latency.
+
+An engine on another machine: `hugind --listen tcp:0.0.0.0:7373 --announce`
+there (TCP is unauthenticated: only on a trusted network), and it appears in
+`engines` by its announced name. `RUST_LOG=hugin_engine=debug` turns on the
+engine's debug log.
+
+## Client actions, keys and scripting
+
+Whatever `hugin-gtk` can do is a `GAction` on the application, listed in
+`actions/act.rs` (`Act`, `ACTIONS`) and carried out in one place,
+`Window::perform`. Controls, the context menu on the display
+(`context_menu.rs`), key bindings and scripts all go through it. A new
+function is added by a variant of `Act`, a line in `ACTIONS` and in
+`Act::parse`, and an arm in `perform`; it is then bindable and scriptable
+without more.
+
+- `hugin-gtk --list-actions` prints every action, what it takes and the keys
+  bound to it.
+- Keys: defaults in `keys.rs`; the user's own in `~/.config/hugin/keys.toml`
+  (never written by the program), in two tables: `[display]` for keys that
+  act while the display has the keyboard (plain keys and arrows, which
+  elsewhere are for typing), `[anywhere]` for the whole window.
+  `"<Shift>Right" = "app.tune-step(10)"`; `"u" = ""` unbinds.
+- Scripts: the program is single-instance per name (`se.hugin.Gtk`, or
+  `se.hugin.Gtk.NAME` with `--instance NAME`), and its actions are on the
+  session bus:
+
+      gapplication action se.hugin.Gtk tune 7100000.0
+      gapplication action se.hugin.Gtk mode "'cw'"
+      gapplication action se.hugin.Gtk tune-step "int32 -1000"
+      gapplication action se.hugin.Gtk channel-param-step "('high_cut', 2)"
+      gdbus call --session --dest se.hugin.Gtk --object-path /se/hugin/Gtk \
+          --method org.gtk.Actions.Describe mode     # state of an action
+
+  Parameters are GVariant text: decimals for frequencies, quotes inside
+  quotes for strings, `int32 ` before a negative whole number.
 
 ## Crates (`crates/`)
 
@@ -34,13 +89,15 @@ silently; `hugin-ctl audio N --wav FILE` records a channel for analysis.
 - `hugin-proto` — wire protocol: preamble, framing codec, control messages.
 - `hugin-buf` — `SharedBufferPool` (pooled, refcounted buffers) and `Doublemap` (unused so far).
 - `hugin-dsp` — filters, mixer, half-band decimator, resampler, `Ddc`, FFT `Analyzer`.
-  Block stages implement `Stage` (slice in, append to `Vec` out).
+  Block stages implement `Stage` (slice in, append to `Vec` out). Filter design
+  is in `design/`: Kaiser windows, and equiripple (Remez) for the half-bands.
 - `hugin-testsig` — test signal generators.
 - `hugin-device` — `Driver` / `Receiver` / `IqSink` traits for receiver backends.
 - `hugin-dev-sim` — simulated receiver with a scene of test signals.
 - `hugin-dev-airspyhf` — Airspy HF+ through libairspyhf (hand-written FFI, pkg-config).
 - `hugin-plugin-api` — `Demodulator` trait and the plugin `Registry`.
-- `hugin-demod` — AM, USB, LSB and CW demodulators.
+- `hugin-demod` — AM, USB, LSB and CW demodulators, each with its channel filter,
+  a `shape` setting (sharp/normal/soft) and filter presets.
 - `hugin-plugins` — `registry()`: the plugins compiled into this build.
 - `hugin-engine` — engine library: controller thread, IQ frame fan-out, spectrum
   thread, one worker thread per channel, socket server.
@@ -48,8 +105,21 @@ silently; `hugin-ctl audio N --wav FILE` records a channel for analysis.
 - `hugin-client` — client connection library, no GTK. Feature `playback` adds
   the jitter-buffered sound-card output (cpal) and Opus decoding.
 - `hugin-gtk` — GTK4 client: OpenGL spectrum and waterfall in a `GtkGLArea`,
-  one channel with mode selector and audio.
+  one channel with mode and filter selectors and audio. Everything it can
+  do is an action (see below). Widgets are GObject
+  subclasses (`SpectrumView`, `TopBar`, `SidePanel` and its sections,
+  `StatusBar`) that report what the user does as action enums through a
+  callback and know nothing of the engine; `Session` holds the engine state
+  and sends commands, without widgets; `Window` connects the two.
+  `DisplaySettings` (scales, split, decay) is saved in
+  `~/.config/hugin/gtk.toml`.
 - `hugin-ctl` — CLI client for debugging, scripting and tests.
+
+- `hugin-mcp` — MCP server (stdio) for measuring, benchmarking and debugging
+  engines: any number of them, by name, on Unix sockets or TCP, or found by
+  mDNS. `Link` is one connection as an actor with a state mirror; `Registry`
+  the engines known; `tools/` one file per tool; `measure/` pure measurement
+  functions. The protocol layer (`rpc.rs`) is hand-written JSON-RPC.
 
 More crates are added per milestone (further hardware backends, decoders).
 
@@ -68,8 +138,19 @@ More crates are added per milestone (further hardware backends, decoders).
 - A channel is a mixer + decimator (`Ddc`) to the rate its demodulator asks
   for (12 or 24 kS/s), the demodulator, AGC, and an interpolator to 48 kHz
   audio in 20 ms packets. Audio is encoded per client (PCM or Opus).
+- Statistics are relaxed atomic counters, written by the thread they are
+  about and read by the controller when a client asks (`ClientMsg::Stats`).
+  Nothing waits on them, and the device thread's path gains nothing.
 - The controller thread is the sole owner of `EngineState`. Commands are
   absolute sets; every change is broadcast to all clients with a revision.
+- A change of a demodulator setting never resets the channel: the controller
+  forwards the accepted value and the running demodulator's `set_param`
+  keeps its history, crossfading filters (`ComplexFir::set_taps`). A channel
+  filter's length depends on its shape only, never on its width, so the
+  delay stays put. Only a change of mode or a gap in the stream starts the
+  chain afresh, with a fade-in.
+- The display scales are fixed: nothing follows the signal by itself. They
+  are fitted once on first use and when the user asks.
 - Control messages are `postcard`; changing any message type means bumping
   `hugin_proto::PROTO_VERSION`.
 - The engine must stay buildable for aarch64: no x86-only code without a

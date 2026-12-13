@@ -1,0 +1,598 @@
+//! This window's dealings with the engine: a mirror of the engine's state,
+//! the channel this window tunes and listens to, and the commands that
+//! change them. No widgets; the window shows what this holds.
+
+use crate::format::{tune_step, volume_gain};
+use crate::net::{AUDIO_SUB, SPECTRUM_SUB};
+use crate::param_step::stepped;
+use crate::passband_edit::edge_change;
+use crate::spectrum_view::{Edge, SpectrumRequest};
+use crate::status::{ReceiverStatus, Status};
+use hugin_client::AudioSink;
+use hugin_proto::{
+    AudioCodec, ChannelConfig, ChannelState, ChannelStatus, ClientMsg, Command, DemodDesc,
+    EngineState, ServerMsg, SpectrumConfig, SpectrumSource, StateChange, StreamSpec, Traces,
+    Welcome,
+};
+use hugin_types::{ChannelId, FilterPreset, ParamValue};
+use std::cell::{Cell, Ref, RefCell};
+use tokio::sync::mpsc;
+
+/// Most spectrum frames per second asked of the engine.
+const MAX_FPS: u8 = 25;
+
+/// The demodulator used when nothing else was asked for.
+const DEFAULT_MODE: &str = "usb";
+
+pub struct Session {
+    to_engine: mpsc::UnboundedSender<ClientMsg>,
+    /// Where audio is played, if there is a sound card.
+    sink: Option<AudioSink>,
+    codec: AudioCodec,
+    /// Sound was asked for, whether or not there is a sound card.
+    audio_wanted: bool,
+    /// Mirror of the engine's state.
+    state: RefCell<EngineState>,
+    demods: RefCell<Vec<DemodDesc>>,
+    /// The channel this window tunes and listens to.
+    selected: Cell<Option<ChannelId>>,
+    /// A channel has been asked for and not yet announced.
+    creating: Cell<bool>,
+    /// The demodulator a new channel gets.
+    mode: RefCell<Option<String>>,
+    spectrum_subscribed: Cell<bool>,
+    next_req: Cell<u32>,
+    /// A problem that stops the program from working; shown until it is
+    /// restarted.
+    fault: RefCell<String>,
+    /// The engine's refusal of the last command, until one succeeds.
+    refusal: RefCell<String>,
+}
+
+impl Session {
+    pub fn new(
+        to_engine: mpsc::UnboundedSender<ClientMsg>,
+        sink: Option<AudioSink>,
+        codec: AudioCodec,
+        audio_wanted: bool,
+    ) -> Session {
+        Session {
+            to_engine,
+            sink,
+            codec,
+            audio_wanted,
+            state: RefCell::new(EngineState::default()),
+            demods: RefCell::new(Vec::new()),
+            selected: Cell::new(None),
+            creating: Cell::new(false),
+            mode: RefCell::new(None),
+            spectrum_subscribed: Cell::new(false),
+            next_req: Cell::new(1),
+            fault: RefCell::new(String::new()),
+            refusal: RefCell::new(String::new()),
+        }
+    }
+
+    pub fn send(&self, cmd: Command) {
+        let req = self.next_req.get();
+        self.next_req.set(req.wrapping_add(1));
+        let _ = self.to_engine.send(ClientMsg::Cmd { req, cmd });
+    }
+
+    pub fn state(&self) -> Ref<'_, EngineState> {
+        self.state.borrow()
+    }
+
+    pub fn demods(&self) -> Ref<'_, Vec<DemodDesc>> {
+        self.demods.borrow()
+    }
+
+    pub fn selected(&self) -> Option<ChannelId> {
+        self.selected.get()
+    }
+
+    /// The channel this window tunes and listens to.
+    pub fn channel(&self) -> Option<ChannelState> {
+        let selected = self.selected.get()?;
+        self.state
+            .borrow()
+            .channels
+            .iter()
+            .find(|channel| channel.id == selected)
+            .cloned()
+    }
+
+    /// Centre frequency and sample rate of the receiver, in Hz.
+    pub fn band(&self) -> Option<(f64, f64)> {
+        self.state
+            .borrow()
+            .device
+            .as_ref()
+            .map(|device| (device.center_hz, device.sample_rate))
+    }
+
+    /// Distance between the bins of the engine's FFT, in Hz.
+    pub fn bin_hz(&self) -> Option<f64> {
+        let state = self.state.borrow();
+        state
+            .device
+            .as_ref()
+            .map(|device| device.sample_rate / state.spectrum.fft_size as f64)
+    }
+
+    /// The demodulator of the channel, or the one a new channel would get.
+    pub fn mode(&self) -> Option<String> {
+        self.channel()
+            .map(|channel| channel.demod)
+            .or_else(|| self.mode.borrow().clone())
+    }
+
+    /// The channel this window tunes and listens to, in the mirror of the
+    /// engine's state, to change it there ahead of the engine's answer.
+    /// What is shown must never lag behind what the user just did, or the
+    /// lag is taken for the state to show.
+    fn with_channel(&self, change: impl FnOnce(&mut ChannelState)) {
+        let Some(selected) = self.selected.get() else {
+            return;
+        };
+        if let Some(channel) = self
+            .state
+            .borrow_mut()
+            .channels
+            .iter_mut()
+            .find(|channel| channel.id == selected)
+        {
+            change(channel);
+        }
+    }
+
+    /// Uses the demodulator `demod` from now on.
+    pub fn set_mode(&self, demod: String) {
+        if let Some(id) = self.selected.get() {
+            self.with_channel(|channel| channel.demod = demod.clone());
+            self.send(Command::SetChannelDemod(id, demod.clone()));
+        }
+        *self.mode.borrow_mut() = Some(demod);
+    }
+
+    /// The filter presets of the mode in use.
+    pub fn presets(&self) -> Vec<FilterPreset> {
+        let Some(mode) = self.mode() else {
+            return Vec::new();
+        };
+        self.demods
+            .borrow()
+            .iter()
+            .find(|demod| demod.id == mode)
+            .map_or(Vec::new(), |demod| demod.presets.clone())
+    }
+
+    /// Which of the mode's filter presets the channel's settings are, if
+    /// any.
+    pub fn active_preset(&self) -> Option<usize> {
+        let channel = self.channel()?;
+        self.presets().iter().position(|preset| {
+            preset.matches(
+                channel
+                    .params
+                    .iter()
+                    .map(|(desc, value)| (desc.id.as_str(), value)),
+            )
+        })
+    }
+
+    /// The id of the demodulator called `name`: an id, the end of one
+    /// (`usb` for `hugin.demod.usb`), or a name as menus show it.
+    pub fn resolve_mode(&self, name: &str) -> Option<String> {
+        let demods = self.demods.borrow();
+        demods
+            .iter()
+            .find(|demod| demod.id == name)
+            .or_else(|| {
+                demods.iter().find(|demod| {
+                    demod.name.eq_ignore_ascii_case(name)
+                        || demod
+                            .id
+                            .rsplit('.')
+                            .next()
+                            .is_some_and(|last| last.eq_ignore_ascii_case(name))
+                })
+            })
+            .map(|demod| demod.id.clone())
+    }
+
+    /// Uses the demodulator `steps` places on in the engine's list, going
+    /// round at the ends.
+    pub fn cycle_mode(&self, steps: i32) {
+        let next = {
+            let demods = self.demods.borrow();
+            let current = self.mode();
+            let index = demods
+                .iter()
+                .position(|demod| Some(&demod.id) == current.as_ref());
+            cycled(index, demods.len(), steps).map(|index| demods[index].id.clone())
+        };
+        if let Some(next) = next {
+            self.set_mode(next);
+        }
+    }
+
+    /// The index of the mode's preset called `label`, however it is typed:
+    /// `2.4k` finds `2.4 k`.
+    pub fn preset_called(&self, label: &str) -> Option<usize> {
+        let plain = |text: &str| text.replace(' ', "").to_lowercase();
+        self.presets()
+            .iter()
+            .position(|preset| plain(&preset.label) == plain(label))
+    }
+
+    /// Uses the preset `steps` places wider (or narrower, if negative) than
+    /// the one in use. From a filter that is no preset, the one the mode
+    /// starts with.
+    pub fn step_preset(&self, steps: i32) {
+        let Some(channel) = self.channel() else {
+            return;
+        };
+        let presets = self.presets();
+        let starts_with = presets.iter().position(|preset| {
+            preset.matches(
+                channel
+                    .params
+                    .iter()
+                    .map(|(desc, _)| (desc.id.as_str(), &desc.default)),
+            )
+        });
+        if let Some(index) = stepped_preset(self.active_preset(), starts_with, presets.len(), steps)
+        {
+            self.use_preset(index);
+        }
+    }
+
+    /// Steps a setting of the channel's demodulator by `steps` of its own
+    /// steps, within its range.
+    pub fn step_channel_param(&self, id: &str, steps: i32) {
+        let next = self.channel().and_then(|channel| {
+            let (desc, current) = channel.params.iter().find(|(desc, _)| desc.id == id)?;
+            stepped(desc, current, steps)
+        });
+        if let Some(value) = next {
+            self.set_channel_param(id.to_string(), value);
+        }
+    }
+
+    /// Sets a setting of the receiver.
+    pub fn set_device_param(&self, id: String, value: ParamValue) {
+        // Counted on at once: what is shown must not lag behind what the
+        // user just did, and a held key steps on from here.
+        if let Some(device) = self.state.borrow_mut().device.as_mut()
+            && let Some((_, current)) = device.params.iter_mut().find(|(desc, _)| desc.id == id)
+        {
+            *current = value.clone();
+        }
+        self.send(Command::SetDeviceParam { id, value });
+    }
+
+    /// Steps a setting of the receiver by `steps` of its own steps.
+    pub fn step_device_param(&self, id: &str, steps: i32) {
+        let next = {
+            let state = self.state.borrow();
+            state.device.as_ref().and_then(|device| {
+                let (desc, current) = device.params.iter().find(|(desc, _)| desc.id == id)?;
+                stepped(desc, current, steps)
+            })
+        };
+        if let Some(value) = next {
+            self.set_device_param(id.to_string(), value);
+        }
+    }
+
+    /// Whether the receiver is streaming.
+    pub fn streaming(&self) -> bool {
+        self.state
+            .borrow()
+            .device
+            .as_ref()
+            .is_some_and(|device| device.streaming)
+    }
+
+    /// Sets the channel's filter as the preset with this index says.
+    pub fn use_preset(&self, index: usize) {
+        if let Some(preset) = self.presets().get(index) {
+            for (id, value) in &preset.values {
+                self.set_channel_param(id.clone(), value.clone());
+            }
+        }
+    }
+
+    /// Moves an edge of the channel's passband to `freq_hz`, as near as its
+    /// demodulator's settings allow.
+    pub fn move_passband_edge(&self, edge: Edge, freq_hz: f64) {
+        let change = self
+            .channel()
+            .and_then(|channel| edge_change(&channel, edge, freq_hz));
+        // Setting it is shown at once, which also keeps a drag from sending
+        // the same change again and again.
+        if let Some((id, value)) = change {
+            self.set_channel_param(id, value);
+        }
+    }
+
+    /// Sets a parameter of the channel's demodulator.
+    pub fn set_channel_param(&self, id: String, value: ParamValue) {
+        if let Some(channel) = self.selected.get() {
+            self.with_channel(|channel| {
+                if let Some((_, current)) =
+                    channel.params.iter_mut().find(|(desc, _)| desc.id == id)
+                {
+                    *current = value.clone();
+                }
+            });
+            self.send(Command::SetChannelParam { channel, id, value });
+        }
+    }
+
+    /// Changes how the engine computes the spectrum.
+    pub fn set_spectrum(&self, change: impl FnOnce(&mut SpectrumConfig)) {
+        let mut spectrum = self.state.borrow().spectrum;
+        change(&mut spectrum);
+        // Shown at once, as with tuning: what is shown must not lag behind
+        // what the user just did. The engine's answer confirms it.
+        if spectrum.validate().is_ok() {
+            self.state.borrow_mut().spectrum = spectrum;
+        }
+        self.send(Command::SetSpectrum(spectrum));
+    }
+
+    pub fn set_volume(&self, position: f64) {
+        if let Some(sink) = &self.sink {
+            sink.set_volume(volume_gain(position));
+        }
+    }
+
+    pub fn set_fault(&self, fault: String) {
+        *self.fault.borrow_mut() = fault;
+    }
+
+    /// Asks the engine for the spectrum the display wants.
+    pub fn subscribe_spectrum(&self, request: SpectrumRequest) {
+        let spec = StreamSpec::Spectrum {
+            source: SpectrumSource::Wideband,
+            f_lo: request.f_lo,
+            f_hi: request.f_hi,
+            bins: request.bins,
+            max_fps: MAX_FPS,
+            // The peak of everything in each column, so that a narrow
+            // signal is never lost between pixels.
+            traces: Traces::MAX,
+        };
+        let msg = if self.spectrum_subscribed.replace(true) {
+            ClientMsg::UpdateSub {
+                sub: SPECTRUM_SUB,
+                spec,
+            }
+        } else {
+            ClientMsg::Subscribe {
+                sub: SPECTRUM_SUB,
+                spec,
+            }
+        };
+        let _ = self.to_engine.send(msg);
+    }
+
+    /// Tunes to a frequency the user asked for, wherever it is. If the
+    /// receiver's band does not reach it, the receiver is moved so that it
+    /// does, keeping the channel where it sat within the band if possible.
+    pub fn tune_anywhere(&self, freq_hz: f64) {
+        if let Some((center, rate)) = self.band()
+            && (freq_hz - center).abs() > 0.45 * rate
+        {
+            let offset = self
+                .channel()
+                .map_or(0.0, |channel| channel.freq_hz - center)
+                .clamp(-0.25 * rate, 0.25 * rate);
+            self.send(Command::SetCenter(freq_hz - offset));
+        }
+        self.tune(freq_hz);
+    }
+
+    /// Tunes the channel `steps` steps of `step_hz`, landing on multiples
+    /// of the step.
+    pub fn tune_steps(&self, steps: i32, step_hz: f64) {
+        if let Some(channel) = self.channel() {
+            self.tune_anywhere(tune_step(channel.freq_hz, steps, step_hz));
+        }
+    }
+
+    /// Moves the channel to `freq_hz`, creating it on first use.
+    fn tune(&self, freq_hz: f64) {
+        match self.selected.get() {
+            Some(id) => {
+                // Move the marker at once; the engine's answer confirms it.
+                self.with_channel(|channel| channel.freq_hz = freq_hz);
+                self.send(Command::SetChannelFreq(id, freq_hz));
+            }
+            None => {
+                let Some(demod) = self.mode.borrow().clone() else {
+                    return;
+                };
+                if !self.creating.replace(true) {
+                    self.send(Command::CreateChannel(ChannelConfig { freq_hz, demod }));
+                }
+            }
+        }
+    }
+
+    /// Makes `id` the channel this window tunes and listens to.
+    fn select(&self, id: ChannelId) {
+        self.selected.set(Some(id));
+        self.creating.set(false);
+        if self.sink.is_some() {
+            let spec = StreamSpec::Audio {
+                channel: id,
+                codec: self.codec,
+            };
+            let _ = self.to_engine.send(ClientMsg::Subscribe {
+                sub: AUDIO_SUB,
+                spec,
+            });
+        }
+    }
+
+    /// Brings the selection in line with the channels that exist.
+    fn reconcile_selection(&self) {
+        let (exists, first) = {
+            let state = self.state.borrow();
+            let exists = self
+                .selected
+                .get()
+                .is_some_and(|id| state.channels.iter().any(|c| c.id == id));
+            (exists, state.channels.first().map(|channel| channel.id))
+        };
+        if exists {
+            return;
+        }
+        if self.selected.take().is_some() {
+            let _ = self
+                .to_engine
+                .send(ClientMsg::Unsubscribe { sub: AUDIO_SUB });
+        }
+        if let Some(id) = first {
+            self.select(id);
+        }
+    }
+
+    /// Takes in the engine's greeting. `mode` and `tune` are what the
+    /// command line asked for: a demodulator by name and a frequency in Hz.
+    pub fn connected(&self, welcome: Welcome, mode: Option<&str>, tune: Option<f64>) {
+        *self.state.borrow_mut() = welcome.snapshot;
+        *self.demods.borrow_mut() = welcome.demods;
+
+        let chosen = {
+            let demods = self.demods.borrow();
+            let wanted = mode.unwrap_or(DEFAULT_MODE);
+            demods
+                .iter()
+                .find(|demod| demod.name.eq_ignore_ascii_case(wanted))
+                .or(demods.first())
+                .map(|demod| demod.id.clone())
+        };
+        *self.mode.borrow_mut() = chosen.clone();
+
+        self.reconcile_selection();
+        if let Some(freq) = tune {
+            if let (Some(id), Some(demod), Some(_)) = (self.selected.get(), chosen, mode) {
+                self.send(Command::SetChannelDemod(id, demod));
+            }
+            self.tune(freq);
+        }
+    }
+
+    /// Takes in a message from the engine. Returns whether it changed how
+    /// the engine computes the spectrum.
+    pub fn handle(&self, msg: ServerMsg) -> bool {
+        match msg {
+            ServerMsg::State { change, .. } => {
+                let about_spectrum = matches!(change, StateChange::Spectrum(_));
+                let about_channels =
+                    !matches!(change, StateChange::Device(_) | StateChange::Spectrum(_));
+                change.apply(&mut self.state.borrow_mut());
+                if about_channels {
+                    self.reconcile_selection();
+                }
+                about_spectrum
+            }
+            ServerMsg::CmdResult { result, .. } => {
+                if result.is_err() {
+                    self.creating.set(false);
+                }
+                *self.refusal.borrow_mut() = result.err().unwrap_or_default();
+                false
+            }
+            ServerMsg::SubResult {
+                result: Err(reason),
+                ..
+            } => {
+                *self.refusal.borrow_mut() = reason;
+                false
+            }
+            _ => false,
+        }
+    }
+
+    /// What the status line has to tell.
+    pub fn status(&self) -> Status {
+        let state = self.state.borrow();
+        Status {
+            fault: self.fault.borrow().clone(),
+            refusal: self.refusal.borrow().clone(),
+            receiver: state.device.as_ref().map(|device| ReceiverStatus {
+                label: device.label.clone(),
+                center_hz: device.center_hz,
+                sample_rate: device.sample_rate,
+                streaming: device.streaming,
+            }),
+            out_of_band: self
+                .channel()
+                .is_some_and(|channel| channel.status == ChannelStatus::OutOfBand),
+            no_audio_output: self.audio_wanted && self.sink.is_none(),
+        }
+    }
+}
+
+/// The place `steps` on from `index` among `len`, going round at the ends.
+/// From nowhere, the first.
+fn cycled(index: Option<usize>, len: usize, steps: i32) -> Option<usize> {
+    if len == 0 {
+        return None;
+    }
+    Some(match index {
+        Some(index) => (index as i64 + steps as i64).rem_euclid(len as i64) as usize,
+        None => 0,
+    })
+}
+
+/// The preset to go to from the one in use (`active`), `steps` places up
+/// the list of `len` presets, which has the narrowest first. Stops at the
+/// ends. From no preset, the one the mode starts with, or else the first.
+/// `None` if that is where things are already.
+fn stepped_preset(
+    active: Option<usize>,
+    starts_with: Option<usize>,
+    len: usize,
+    steps: i32,
+) -> Option<usize> {
+    if len == 0 {
+        return None;
+    }
+    let Some(active) = active else {
+        return Some(starts_with.unwrap_or(0));
+    };
+    let next = (active as i64 + steps as i64).clamp(0, len as i64 - 1) as usize;
+    (next != active).then_some(next)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn modes_go_round() {
+        assert_eq!(cycled(Some(3), 4, 1), Some(0));
+        assert_eq!(cycled(Some(0), 4, -1), Some(3));
+        assert_eq!(cycled(Some(1), 4, 1), Some(2));
+        assert_eq!(cycled(None, 4, -1), Some(0));
+        assert_eq!(cycled(None, 0, 1), None);
+    }
+
+    #[test]
+    fn presets_stop_at_the_ends() {
+        assert_eq!(stepped_preset(Some(2), Some(2), 5, 1), Some(3));
+        assert_eq!(stepped_preset(Some(2), Some(2), 5, -1), Some(1));
+        assert_eq!(stepped_preset(Some(4), Some(2), 5, 1), None);
+        assert_eq!(stepped_preset(Some(0), Some(2), 5, -1), None);
+        // From a filter of one's own, back to where the mode starts.
+        assert_eq!(stepped_preset(None, Some(2), 5, 1), Some(2));
+        assert_eq!(stepped_preset(None, None, 5, -1), Some(0));
+        assert_eq!(stepped_preset(None, None, 0, 1), None);
+    }
+}

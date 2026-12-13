@@ -2,6 +2,7 @@ use num_complex::Complex32;
 use std::f32::consts::PI;
 
 pub mod kaiser;
+pub mod remez;
 
 /// Fred Harris' rule of thumb for FIR tap count. Returns the estimated
 /// number of taps needed for an FIR with stopband attenuation `att_db`,

@@ -1,0 +1,635 @@
+use super::edge::Edge;
+use super::gl_loader::load_gl;
+use super::marker::Marker;
+use super::renderer::Renderer;
+use super::scales::{ScaleOverlay, Scales};
+use super::view::View;
+use super::view_action::ViewAction;
+use crate::display_settings::DisplaySettings;
+use gtk::subclass::prelude::*;
+use gtk::{gdk, glib, prelude::*};
+use hugin_proto::SpectrumFrame;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+/// Tuning step of Shift+scroll, in Hz.
+const FINE_TUNE_HZ: f64 = 10.0;
+
+/// Tuning step of Ctrl+scroll, in Hz.
+const COARSE_TUNE_HZ: f64 = 1000.0;
+
+/// A press that moves less than this many pixels is a click, not a drag.
+const CLICK_SLOP: f64 = 4.0;
+
+/// Width of the strip at the left of the plot, holding the level labels,
+/// where dragging and scrolling change the level scale.
+const LEVEL_STRIP: f64 = 72.0;
+
+/// How near the pointer must be to the line between plot and waterfall to
+/// take hold of it, in pixels.
+const SPLIT_GRIP: f64 = 5.0;
+
+/// How near the pointer must be to an edge of the passband to take hold of
+/// it, in pixels.
+const EDGE_GRIP: f64 = 4.0;
+
+/// Change of the level range per scroll notch.
+const RANGE_ZOOM: f32 = 1.1;
+
+/// Widest view when no receiver is open, in Hz.
+const DEFAULT_MAX_SPAN_HZ: f64 = 10e6;
+
+/// Who is told what the user does on the display.
+type ActionHandler = Rc<dyn Fn(ViewAction)>;
+
+/// The part of the display under the pointer, by what dragging there does.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum Zone {
+    /// The line between plot and waterfall: moves it.
+    Split,
+    /// An edge of the selected channel's passband: moves it.
+    Edge(Edge),
+    /// The level labels: moves the level scale.
+    Levels,
+    /// Anywhere else: pans in frequency, and a click tunes.
+    Band,
+}
+
+/// What the press in progress began as.
+#[derive(Debug, Clone, Copy)]
+enum Press {
+    Split { y: f64 },
+    Levels { display: DisplaySettings },
+    Edge { edge: Edge, x: f64 },
+    Band { view: View, x: f64 },
+}
+
+/// The zone at a pointer position, given the height of the plot and where
+/// the edges of the selected channel's passband are drawn, if it has one.
+pub(super) fn zone_at(x: f64, y: f64, plot_height: f64, edges: Option<(f64, f64)>) -> Zone {
+    // The nearer edge, if within reach; the passband is only drawn on the
+    // plot.
+    let edge = edges.filter(|_| y < plot_height).and_then(|(low, high)| {
+        let (edge, distance) = if (x - low).abs() <= (x - high).abs() {
+            (Edge::Low, (x - low).abs())
+        } else {
+            (Edge::High, (x - high).abs())
+        };
+        (distance <= EDGE_GRIP).then_some(edge)
+    });
+    if (y - plot_height).abs() <= SPLIT_GRIP {
+        Zone::Split
+    } else if let Some(edge) = edge {
+        Zone::Edge(edge)
+    } else if x < LEVEL_STRIP && y < plot_height {
+        Zone::Levels
+    } else {
+        Zone::Band
+    }
+}
+
+/// The frequency a pointer at `x` of `width` pixels points at: rounded to
+/// the finest step a pixel can tell apart, so that pointing at a signal
+/// gives a round number.
+pub(super) fn pointed_at(view: View, x: f64, width: f64) -> f64 {
+    let step = 10f64
+        .powf((view.span_hz / width).log10().floor())
+        .clamp(1.0, 1000.0);
+    (view.freq_at(x / width) / step).round() * step
+}
+
+#[derive(Default)]
+pub struct SpectrumView {
+    pub(super) area: gtk::GLArea,
+    scales: ScaleOverlay,
+    renderer: RefCell<Option<Renderer>>,
+    pub(super) view: Cell<Option<View>>,
+    /// Centre frequency and sample rate of the receiver, in Hz.
+    band: Cell<Option<(f64, f64)>>,
+    /// Centre and width asked for the first view.
+    pub(super) start: Cell<(Option<f64>, Option<f64>)>,
+    pub(super) display: Cell<DisplaySettings>,
+    pub(super) markers: RefCell<Vec<Marker>>,
+    /// The levels of the newest row.
+    pub(super) newest: RefCell<Vec<u8>>,
+    /// Pointer position in widget coordinates, if over the display.
+    pointer: Cell<Option<(f64, f64)>>,
+    press: Cell<Option<Press>>,
+    /// Where a menu was opened, as a share of the width: "here" to what
+    /// the menu offers, while it is open.
+    anchor: Cell<Option<f64>>,
+    /// Scrolling not yet turned into tuning steps; touchpads scroll in
+    /// fractions of a notch.
+    tune_scroll: Cell<f64>,
+    pub(super) on_action: RefCell<Option<ActionHandler>>,
+}
+
+#[glib::object_subclass]
+impl ObjectSubclass for SpectrumView {
+    const NAME: &'static str = "HuginSpectrumView";
+    type Type = super::SpectrumView;
+    type ParentType = gtk::Box;
+}
+
+impl ObjectImpl for SpectrumView {
+    fn constructed(&self) {
+        self.parent_constructed();
+        let obj = self.obj();
+
+        self.area
+            .set_allowed_apis(gdk::GLAPI::GL | gdk::GLAPI::GLES);
+        self.area.set_hexpand(true);
+        self.area.set_vexpand(true);
+        // The overlay only draws; the pointer belongs to this widget.
+        self.scales.set_can_target(false);
+        let stack = gtk::Overlay::new();
+        stack.set_child(Some(&self.area));
+        stack.add_overlay(&self.scales);
+        obj.append(&stack);
+
+        self.area.connect_realize(glib::clone!(
+            #[weak]
+            obj,
+            move |_| obj.imp().realize()
+        ));
+        self.area.connect_unrealize(glib::clone!(
+            #[weak]
+            obj,
+            move |area| {
+                area.make_current();
+                if let Some(renderer) = obj.imp().renderer.borrow_mut().take() {
+                    renderer.destroy();
+                }
+            }
+        ));
+        self.area.connect_render(glib::clone!(
+            #[weak]
+            obj,
+            #[upgrade_or]
+            glib::Propagation::Stop,
+            move |_, _| {
+                obj.imp().render();
+                glib::Propagation::Stop
+            }
+        ));
+        self.area.connect_resize(glib::clone!(
+            #[weak]
+            obj,
+            move |_, _, _| {
+                let imp = obj.imp();
+                imp.update_scales();
+                imp.emit(ViewAction::ViewChanged);
+            }
+        ));
+
+        // Scroll zooms around the pointer: in frequency, or over the level
+        // labels in level. With Shift it tunes the channel in fine steps,
+        // with Ctrl in coarse ones; wheel up is up in frequency.
+        let scroll = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::BOTH_AXES);
+        scroll.connect_scroll(glib::clone!(
+            #[weak]
+            obj,
+            #[upgrade_or]
+            glib::Propagation::Proceed,
+            move |scroll, dx, dy| {
+                obj.imp().scroll(scroll.current_event_state(), dx, dy);
+                glib::Propagation::Stop
+            }
+        ));
+        obj.add_controller(scroll);
+
+        let drag = gtk::GestureDrag::new();
+        drag.connect_drag_begin(glib::clone!(
+            #[weak]
+            obj,
+            move |_, x, y| obj.imp().drag_begin(x, y)
+        ));
+        drag.connect_drag_update(glib::clone!(
+            #[weak]
+            obj,
+            move |_, dx, dy| obj.imp().drag_update(dx, dy)
+        ));
+        drag.connect_drag_end(glib::clone!(
+            #[weak]
+            obj,
+            move |_, dx, dy| obj.imp().drag_end(dx, dy)
+        ));
+        obj.add_controller(drag);
+
+        // The secondary button asks for a menu at that spot.
+        let menu = gtk::GestureClick::new();
+        menu.set_button(gdk::BUTTON_SECONDARY);
+        menu.connect_pressed(glib::clone!(
+            #[weak]
+            obj,
+            move |gesture, _, x, y| {
+                gesture.set_state(gtk::EventSequenceState::Claimed);
+                obj.imp().menu_at(x, y);
+            }
+        ));
+        obj.add_controller(menu);
+
+        // Keys bound to the display act while it has the keyboard, which a
+        // click gives it.
+        self.area.set_focusable(true);
+
+        let motion = gtk::EventControllerMotion::new();
+        motion.connect_motion(glib::clone!(
+            #[weak]
+            obj,
+            move |_, x, y| obj.imp().pointer_moved(Some((x, y)))
+        ));
+        motion.connect_leave(glib::clone!(
+            #[weak]
+            obj,
+            move |_| obj.imp().pointer_moved(None)
+        ));
+        obj.add_controller(motion);
+    }
+}
+
+impl WidgetImpl for SpectrumView {}
+impl BoxImpl for SpectrumView {}
+
+impl SpectrumView {
+    fn emit(&self, action: ViewAction) {
+        let handler = self.on_action.borrow().clone();
+        if let Some(handler) = handler {
+            handler(action);
+        }
+    }
+
+    fn width(&self) -> f64 {
+        self.area.width().max(1) as f64
+    }
+
+    /// Height of the spectrum plot in widget coordinates. The one place
+    /// that turns the split into pixels.
+    fn plot_height(&self) -> f64 {
+        (self.area.height() as f64 * self.display.get().split).floor()
+    }
+
+    /// Where the edges of the selected channel's passband are drawn, in
+    /// widget coordinates.
+    fn passband_edges(&self) -> Option<(f64, f64)> {
+        let view = self.view.get()?;
+        let markers = self.markers.borrow();
+        let selected = markers.iter().find(|marker| marker.selected)?;
+        let x_of = |freq_hz: f64| (freq_hz - view.f_lo()) / view.span_hz * self.width();
+        Some((x_of(selected.low_hz), x_of(selected.high_hz)))
+    }
+
+    fn zone(&self, x: f64, y: f64) -> Zone {
+        zone_at(x, y, self.plot_height(), self.passband_edges())
+    }
+
+    /// Widest span the view may be zoomed out to.
+    fn max_span(&self) -> f64 {
+        self.band
+            .get()
+            .map_or(DEFAULT_MAX_SPAN_HZ, |(_, rate)| rate * 2.0)
+    }
+
+    fn set_view(&self, view: View) {
+        self.view.set(Some(view));
+        self.area.queue_render();
+        self.update_scales();
+        self.emit(ViewAction::ViewChanged);
+    }
+
+    pub(super) fn set_band(&self, band: Option<(f64, f64)>) {
+        let previous = self.band.replace(band);
+        let Some((center, rate)) = band else { return };
+        match self.view.get() {
+            // The first view: the receiver's whole band, or what was asked
+            // for.
+            None => {
+                let (start_center, start_span) = self.start.get();
+                let mut view = View::new(start_center.unwrap_or(center), rate);
+                if let Some(span) = start_span.filter(|span| *span > 0.0) {
+                    view.zoom(0.5, span / rate, rate * 2.0);
+                }
+                self.set_view(view);
+            }
+            // Retuned, by this window or by anyone else: move the view by
+            // as much as the band moved, keeping the zoom.
+            Some(mut view) => {
+                if let Some((previous, _)) = previous
+                    && previous != center
+                {
+                    view.center_hz += center - previous;
+                    self.set_view(view);
+                }
+            }
+        }
+    }
+
+    pub(super) fn set_display(&self, display: DisplaySettings) {
+        let display = display.normalized();
+        if self.display.replace(display) == display {
+            return;
+        }
+        if let Some(renderer) = self.renderer.borrow_mut().as_mut() {
+            renderer.set_decay(display.decay());
+        }
+        self.area.queue_render();
+        self.update_scales();
+    }
+
+    /// A change of scale or layout made on the display itself.
+    fn change_display(&self, display: DisplaySettings) {
+        if display != self.display.get() {
+            self.set_display(display);
+            self.emit(ViewAction::Display(self.display.get()));
+        }
+    }
+
+    pub(super) fn push_row(&self, frame: &SpectrumFrame) {
+        self.area.make_current();
+        if self.area.error().is_some() {
+            return;
+        }
+        if let Some(renderer) = self.renderer.borrow_mut().as_mut() {
+            renderer.push_row(frame);
+            self.area.queue_render();
+            let mut newest = self.newest.borrow_mut();
+            newest.clear();
+            newest.extend_from_slice(frame.trace(0));
+        }
+    }
+
+    fn realize(&self) {
+        self.area.make_current();
+        if let Some(error) = self.area.error() {
+            self.emit(ViewAction::Fault(format!(
+                "OpenGL is not available: {error}"
+            )));
+            return;
+        }
+        match load_gl().and_then(Renderer::new) {
+            Ok(mut renderer) => {
+                renderer.set_decay(self.display.get().decay());
+                *self.renderer.borrow_mut() = Some(renderer);
+            }
+            Err(reason) => self.emit(ViewAction::Fault(format!(
+                "Could not set up OpenGL drawing: {reason}"
+            ))),
+        }
+    }
+
+    fn render(&self) {
+        let scale = self.area.scale_factor();
+        let (width, height) = (self.area.width() * scale, self.area.height() * scale);
+        if let Some(renderer) = self.renderer.borrow_mut().as_mut() {
+            let display = self.display.get();
+            renderer.draw(
+                self.view.get().unwrap_or(View::new(0.0, 1.0)),
+                (width, height),
+                (self.plot_height() * scale as f64) as f32,
+                display.spectrum_db(),
+                display.waterfall_db(),
+                &self.markers.borrow(),
+            );
+        }
+    }
+
+    /// Hands the overlay what it should show. Cheap to call: the overlay
+    /// only redraws if something on it changed.
+    fn update_scales(&self) {
+        let (low, high) = self.display.get().spectrum_db();
+        self.scales.set(Scales {
+            view: self.view.get(),
+            db_range: (low.round() as i32, high.round() as i32),
+            plot_height: self.plot_height(),
+            pointer_x: self.pointer.get().map(|(x, _)| x),
+        });
+    }
+
+    fn pointer_moved(&self, pointer: Option<(f64, f64)>) {
+        self.pointer.set(pointer);
+        self.update_scales();
+        // The pointer shows what a drag would do here.
+        let cursor = pointer.and_then(|(x, y)| match self.zone(x, y) {
+            Zone::Split => Some("row-resize"),
+            Zone::Edge(_) => Some("ew-resize"),
+            Zone::Levels => Some("ns-resize"),
+            Zone::Band => None,
+        });
+        self.obj().set_cursor_from_name(cursor);
+    }
+
+    fn scroll(&self, modifiers: gdk::ModifierType, dx: f64, dy: f64) {
+        let step = if modifiers.contains(gdk::ModifierType::CONTROL_MASK) {
+            Some(COARSE_TUNE_HZ)
+        } else if modifiers.contains(gdk::ModifierType::SHIFT_MASK) {
+            Some(FINE_TUNE_HZ)
+        } else {
+            None
+        };
+        if let Some(step_hz) = step {
+            // Some systems turn Shift+wheel into sideways scrolling.
+            let pending = self.tune_scroll.get() + if dy != 0.0 { dy } else { dx };
+            let notches = pending.trunc();
+            self.tune_scroll.set(pending - notches);
+            if notches != 0.0 {
+                // Scrolling up gives negative deltas and raises the frequency.
+                self.emit(ViewAction::TuneSteps {
+                    steps: -notches as i32,
+                    step_hz,
+                });
+            }
+            return;
+        }
+        let pointer = self.pointer.get();
+        let plot_height = self.plot_height();
+        if let Some((x, y)) = pointer
+            && self.zone(x, y) == Zone::Levels
+        {
+            let from_top = (y / plot_height.max(1.0)) as f32;
+            self.change_display(
+                self.display
+                    .get()
+                    .zoomed(RANGE_ZOOM.powf(dy as f32), from_top),
+            );
+        } else if let Some(mut view) = self.view.get() {
+            let x = pointer.map_or(0.5, |(x, _)| x / self.width());
+            view.zoom(x, 1.25f64.powf(dy), self.max_span());
+            self.set_view(view);
+        }
+    }
+
+    /// Asks for the menu at a spot, which is "here" while it is up.
+    fn menu_at(&self, x: f64, y: f64) {
+        let Some(view) = self.view.get() else { return };
+        let width = self.width();
+        self.anchor.set(Some(x / width));
+        self.area.grab_focus();
+        self.emit(ViewAction::Menu {
+            x,
+            y,
+            freq_hz: pointed_at(view, x, width),
+        });
+    }
+
+    pub(super) fn open_menu(&self) {
+        let (x, y) = self
+            .pointer
+            .get()
+            .unwrap_or((self.width() / 2.0, self.plot_height() / 2.0));
+        self.menu_at(x, y);
+    }
+
+    /// The place "here" means, as a share of the width: where the menu was
+    /// opened while it is open, else under the pointer.
+    fn here(&self) -> Option<f64> {
+        self.anchor
+            .get()
+            .or_else(|| self.pointer.get().map(|(x, _)| x / self.width()))
+    }
+
+    pub(super) fn here_hz(&self) -> Option<f64> {
+        let view = self.view.get()?;
+        let width = self.width();
+        Some(pointed_at(view, self.here()? * width, width))
+    }
+
+    pub(super) fn set_anchor(&self, anchor: Option<f64>) {
+        self.anchor.set(anchor);
+    }
+
+    pub(super) fn focus(&self) {
+        self.area.grab_focus();
+    }
+
+    /// Multiplies the width of the view by `factor`, about "here", or about
+    /// the middle if the pointer is elsewhere.
+    pub(super) fn zoom_by(&self, factor: f64) {
+        if let Some(mut view) = self.view.get() {
+            view.zoom(self.here().unwrap_or(0.5), factor, self.max_span());
+            self.set_view(view);
+        }
+    }
+
+    /// Moves the view by `share` of its width, up in frequency if positive.
+    pub(super) fn pan_by(&self, share: f64) {
+        if let Some(mut view) = self.view.get() {
+            view.pan(-share);
+            self.set_view(view);
+        }
+    }
+
+    /// Shows the receiver's whole band.
+    pub(super) fn show_all(&self) {
+        if let Some((center, rate)) = self.band.get() {
+            self.set_view(View::new(center, rate));
+        }
+    }
+
+    /// Brings `freq_hz` to the middle of the view, keeping the zoom.
+    pub(super) fn center_on(&self, freq_hz: f64) {
+        if let Some(mut view) = self.view.get() {
+            view.center_hz = freq_hz;
+            self.set_view(view);
+        }
+    }
+
+    fn drag_begin(&self, x: f64, y: f64) {
+        self.area.grab_focus();
+        let press = match self.zone(x, y) {
+            Zone::Split => Some(Press::Split { y }),
+            Zone::Edge(edge) => Some(Press::Edge { edge, x }),
+            Zone::Levels => Some(Press::Levels {
+                display: self.display.get(),
+            }),
+            Zone::Band => self.view.get().map(|view| Press::Band { view, x }),
+        };
+        self.press.set(press);
+    }
+
+    fn drag_update(&self, dx: f64, dy: f64) {
+        match self.press.get() {
+            Some(Press::Split { y }) => {
+                let height = self.area.height().max(1) as f64;
+                let mut display = self.display.get();
+                display.split = (y + dy) / height;
+                self.change_display(display.normalized());
+            }
+            // The scale follows the pointer: dragging down brings stronger
+            // levels into the plot.
+            Some(Press::Levels { display }) => {
+                let per_pixel = display.spectrum_range_db / self.plot_height().max(1.0) as f32;
+                self.change_display(display.shifted(dy as f32 * per_pixel));
+            }
+            Some(Press::Edge { edge, x }) => {
+                if let Some(view) = self.view.get() {
+                    let freq_hz = view.freq_at((x + dx) / self.width());
+                    self.emit(ViewAction::PassbandEdge { edge, freq_hz });
+                }
+            }
+            Some(Press::Band { mut view, .. }) => {
+                if dx.abs() < CLICK_SLOP && dy.abs() < CLICK_SLOP {
+                    return;
+                }
+                view.pan(dx / self.width());
+                self.set_view(view);
+            }
+            None => {}
+        }
+    }
+
+    fn drag_end(&self, dx: f64, dy: f64) {
+        // A press without movement is a click, which tunes.
+        if let Some(Press::Band { view, x }) = self.press.take()
+            && dx.abs() < CLICK_SLOP
+            && dy.abs() < CLICK_SLOP
+        {
+            self.emit(ViewAction::Tune(pointed_at(view, x, self.width())));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zones() {
+        // A plot 200 pixels high.
+        assert_eq!(zone_at(10.0, 100.0, 200.0, None), Zone::Levels);
+        assert_eq!(zone_at(300.0, 100.0, 200.0, None), Zone::Band);
+        assert_eq!(zone_at(300.0, 203.0, 200.0, None), Zone::Split);
+        assert_eq!(zone_at(10.0, 197.0, 200.0, None), Zone::Split);
+        // The waterfall has no level scale.
+        assert_eq!(zone_at(10.0, 400.0, 200.0, None), Zone::Band);
+    }
+
+    #[test]
+    fn pointing_gives_round_frequencies() {
+        // 768 kHz across 1000 pixels: a pixel is 768 Hz, so hundreds.
+        let wide = View::new(7_100_000.0, 768_000.0);
+        assert_eq!(pointed_at(wide, 500.0, 1000.0), 7_100_000.0);
+        assert_eq!(pointed_at(wide, 630.0, 1000.0), 7_199_800.0);
+        // 20 kHz across 1000 pixels: tens.
+        let near = View::new(7_100_000.0, 20_000.0);
+        assert_eq!(pointed_at(near, 617.3, 1000.0), 7_102_350.0);
+        // Never coarser than a kilohertz, nor finer than a hertz.
+        let whole = View::new(100e6, 20e6);
+        assert_eq!(pointed_at(whole, 1.0, 1000.0) % 1000.0, 0.0);
+    }
+
+    #[test]
+    fn passband_edges_can_be_taken_hold_of() {
+        let edges = Some((400.0, 430.0));
+        assert_eq!(zone_at(398.0, 100.0, 200.0, edges), Zone::Edge(Edge::Low));
+        assert_eq!(zone_at(433.0, 100.0, 200.0, edges), Zone::Edge(Edge::High));
+        // Between them, and beside them, a click still tunes.
+        assert_eq!(zone_at(415.0, 100.0, 200.0, edges), Zone::Band);
+        assert_eq!(zone_at(440.0, 100.0, 200.0, edges), Zone::Band);
+        // Not on the waterfall, where the passband is not drawn.
+        assert_eq!(zone_at(400.0, 300.0, 200.0, edges), Zone::Band);
+        // A passband only a few pixels wide: the nearer edge.
+        let narrow = Some((400.0, 403.0));
+        assert_eq!(zone_at(401.0, 100.0, 200.0, narrow), Zone::Edge(Edge::Low));
+        assert_eq!(zone_at(402.0, 100.0, 200.0, narrow), Zone::Edge(Edge::High));
+    }
+}

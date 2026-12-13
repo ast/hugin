@@ -1,6 +1,6 @@
 use crate::audio_sub::AudioSub;
 use crate::spectrum_sub::SpectrumSub;
-use crate::{ConnError, EngineGone, EngineHandle};
+use crate::{ClientCounters, ConnError, EngineGone, EngineHandle};
 use futures_util::{SinkExt, StreamExt};
 use hugin_proto::{
     ClientMsg, Frame, FrameCodec, Hello, ServerHello, ServerMsg, StreamSpec, SubInfo, TimeAnchor,
@@ -8,6 +8,7 @@ use hugin_proto::{
 };
 use hugin_types::{ClientId, StreamTime};
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::broadcast::error::RecvError;
@@ -56,6 +57,7 @@ impl Subscriptions {
         spec: &StreamSpec,
         engine: &EngineHandle,
         media: &mpsc::Sender<Frame>,
+        counters: &Arc<ClientCounters>,
     ) -> Result<Result<SubInfo, String>, EngineGone> {
         let known = self.spectrum.contains_key(&sub) || self.audio.contains_key(&sub);
         if !known && self.spectrum.len() + self.audio.len() >= MAX_SUBSCRIPTIONS {
@@ -70,11 +72,13 @@ impl Subscriptions {
             StreamSpec::Audio { channel, codec } => match engine.audio(*channel).await? {
                 None => Err(format!("there is no channel {channel}")),
                 Some(packets) => {
-                    AudioSub::start(sub, *codec, packets, media.clone()).map(|(new, info)| {
-                        self.remove(sub);
-                        self.audio.insert(sub, new);
-                        info
-                    })
+                    AudioSub::start(sub, *codec, packets, media.clone(), Arc::clone(counters)).map(
+                        |(new, info)| {
+                            self.remove(sub);
+                            self.audio.insert(sub, new);
+                            info
+                        },
+                    )
                 }
             },
         })
@@ -106,6 +110,7 @@ where
     };
     let mut events = joined.events;
     let mut rows = joined.rows;
+    let counters = joined.counters;
     let mut subs = Subscriptions::default();
     let (media_tx, mut media_rx) = mpsc::channel::<Frame>(AUDIO_QUEUE);
 
@@ -152,7 +157,7 @@ where
                         framed.send(Frame::control(&ServerMsg::Pong(value))?).await?;
                     }
                     ClientMsg::Subscribe { sub, spec } | ClientMsg::UpdateSub { sub, spec } => {
-                        let result = subs.set(sub, &spec, &engine, &media_tx).await?;
+                        let result = subs.set(sub, &spec, &engine, &media_tx, &counters).await?;
                         framed.send(Frame::control(&ServerMsg::SubResult { sub, result })?).await?;
                     }
                     ClientMsg::Unsubscribe { sub } => subs.remove(sub),
@@ -167,8 +172,18 @@ where
                         }
                     }
                 }
-                // Skipped rows only cost this client some waterfall lines.
-                Err(RecvError::Lagged(_)) => {}
+                // Skipped rows only cost this client some waterfall lines;
+                // it is told, and they are counted.
+                Err(RecvError::Lagged(missed)) => {
+                    counters.add_spectrum_rows(missed);
+                    for &sub in subs.spectrum.keys() {
+                        let gap = ServerMsg::Gap {
+                            sub,
+                            missed: missed.min(u32::MAX as u64) as u32,
+                        };
+                        framed.send(Frame::control(&gap)?).await?;
+                    }
+                }
                 Err(RecvError::Closed) => return Err(EngineGone.into()),
             },
         }

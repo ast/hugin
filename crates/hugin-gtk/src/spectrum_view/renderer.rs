@@ -11,9 +11,10 @@
 //! screen-covering triangle each; the trace's vertices are placed by the
 //! vertex shader from their index and the level textures.
 
-use crate::colormap;
-use crate::decay::decay_row;
-use crate::view::View;
+use super::colormap;
+use super::decay::decay_row;
+use super::marker::Marker;
+use super::view::View;
 use glow::HasContext;
 use hugin_proto::SpectrumFrame;
 
@@ -205,15 +206,6 @@ void main() {
     frag = color;
 }
 "#;
-
-/// A channel to mark on the display, in absolute Hz.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Marker {
-    pub low_hz: f64,
-    pub high_hz: f64,
-    pub center_hz: f64,
-    pub selected: bool,
-}
 
 /// Frequency range of a stored row, kept in full precision so the texture
 /// copy can be rewritten around a new origin.
@@ -496,16 +488,17 @@ impl Renderer {
         }
     }
 
-    /// Draws into a viewport of `width` by `height` pixels, with the top
-    /// `plot_height` pixels showing the newest row as a trace. Must be
-    /// called with the GL context current.
+    /// Draws into a viewport of this width and height in pixels, with the top
+    /// `plot_height` pixels showing the newest row as a trace between the
+    /// levels `spectrum_db`, and the waterfall below coloured between the
+    /// levels `waterfall_db`. Must be called with the GL context current.
     pub fn draw(
         &mut self,
         view: View,
-        width: i32,
-        height: i32,
+        (width, height): (i32, i32),
         plot_height: f32,
-        db: (f32, f32),
+        spectrum_db: (f32, f32),
+        waterfall_db: (f32, f32),
         markers: &[Marker],
     ) {
         self.follow(view);
@@ -530,7 +523,6 @@ impl Renderer {
                 let location = |name: &str| gl.get_uniform_location(program, name);
                 gl.uniform_2_f32(location("u_size").as_ref(), width as f32, height as f32);
                 gl.uniform_2_f32(location("u_view").as_ref(), view_lo, view_hi);
-                gl.uniform_2_f32(location("u_db").as_ref(), db.0, db.1);
                 gl.uniform_2_f32(
                     location("u_quant").as_ref(),
                     SpectrumFrame::DB_FLOOR,
@@ -543,6 +535,7 @@ impl Renderer {
             let program = self.waterfall_program;
             common(program);
             let location = |name: &str| gl.get_uniform_location(program, name);
+            gl.uniform_2_f32(location("u_db").as_ref(), waterfall_db.0, waterfall_db.1);
             gl.uniform_1_i32(location("u_levels").as_ref(), 0);
             gl.uniform_1_i32(location("u_meta").as_ref(), 1);
             gl.uniform_1_i32(location("u_colormap").as_ref(), 2);
@@ -558,6 +551,7 @@ impl Renderer {
                 let program = self.trace_program;
                 common(program);
                 let location = |name: &str| gl.get_uniform_location(program, name);
+                gl.uniform_2_f32(location("u_db").as_ref(), spectrum_db.0, spectrum_db.1);
                 gl.uniform_1_i32(location("u_trace").as_ref(), 3);
                 gl.uniform_4_f32(
                     location("u_row").as_ref(),

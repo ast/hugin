@@ -18,3 +18,6 @@ tokio.workspace = true
 tokio-util.workspace = true
 cpal = { workspace = true, optional = true }
 opus = { workspace = true, optional = true }
+
+[dev-dependencies]
+tempfile.workspace = true

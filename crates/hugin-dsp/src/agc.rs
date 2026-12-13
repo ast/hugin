@@ -5,9 +5,17 @@
 /// scales the signal so that the envelope sits at the target level. The gain
 /// is limited, so that an empty channel gives a quiet hiss instead of noise
 /// at full volume.
+///
+/// From a standing start the envelope is not known, and following it at the
+/// attack speed would send the first milliseconds out far too loud. So for
+/// a moment after a start, while the filters before it fill and the signal
+/// rises, the envelope rises to each new peak at once.
 #[derive(Debug, Clone)]
 pub struct Agc {
     envelope: f32,
+    /// Samples left of the start, in which the envelope rises at once.
+    starting: u32,
+    start_samples: u32,
     attack: f32,
     release: f32,
     target: f32,
@@ -17,6 +25,9 @@ pub struct Agc {
 impl Agc {
     const ATTACK_S: f32 = 0.002;
     const RELEASE_S: f32 = 0.5;
+    /// As long as the longest channel filter takes to fill, since the
+    /// signal rises for that long after a start.
+    const START_S: f32 = 0.1;
     /// Output envelope level: -10 dBFS.
     const TARGET: f32 = 0.316;
     /// 80 dB.
@@ -24,8 +35,11 @@ impl Agc {
 
     pub fn new(sample_rate: f32) -> Self {
         let coefficient = |seconds: f32| 1.0 - (-1.0 / (seconds * sample_rate)).exp();
+        let start_samples = (Self::START_S * sample_rate).ceil() as u32;
         Agc {
             envelope: 0.0,
+            starting: start_samples,
+            start_samples,
             attack: coefficient(Self::ATTACK_S),
             release: coefficient(Self::RELEASE_S),
             target: Self::TARGET,
@@ -37,12 +51,17 @@ impl Agc {
         let floor = self.target / self.max_gain;
         for x in buf.iter_mut() {
             let level = x.abs();
-            let rate = if level > self.envelope {
-                self.attack
+            if self.starting > 0 && level > self.envelope {
+                self.envelope = level;
             } else {
-                self.release
-            };
-            self.envelope += (level - self.envelope) * rate;
+                let rate = if level > self.envelope {
+                    self.attack
+                } else {
+                    self.release
+                };
+                self.envelope += (level - self.envelope) * rate;
+            }
+            self.starting = self.starting.saturating_sub(1);
             let gain = self.target / self.envelope.max(floor);
             // The attack takes a few samples; never hand out an overload.
             *x = (*x * gain).clamp(-1.0, 1.0);
@@ -56,6 +75,7 @@ impl Agc {
 
     pub fn reset(&mut self) {
         self.envelope = 0.0;
+        self.starting = self.start_samples;
     }
 }
 
@@ -102,6 +122,27 @@ mod tests {
         agc.process(&mut silence);
         assert!(silence.iter().all(|x| *x == 0.0));
         assert!((agc.gain_db() - 80.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_start_is_not_loud() {
+        // A signal already there when the gain control starts, as after a
+        // change of mode: no louder at the start than once settled, from
+        // the first sample on.
+        for amplitude in [0.0005, 0.02, 0.9] {
+            let mut agc = Agc::new(RATE);
+            let mut buf = sine(amplitude, 1200);
+            agc.process(&mut buf);
+            let peak = buf.iter().fold(0.0f32, |peak, x| peak.max(x.abs()));
+            assert!(peak < 0.5, "started at a peak of {peak}");
+
+            // And the same again after a reset.
+            agc.reset();
+            let mut buf = sine(amplitude, 1200);
+            agc.process(&mut buf);
+            let peak = buf.iter().fold(0.0f32, |peak, x| peak.max(x.abs()));
+            assert!(peak < 0.5, "restarted at a peak of {peak}");
+        }
     }
 
     #[test]

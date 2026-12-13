@@ -1,4 +1,4 @@
-use crate::AudioPacket;
+use crate::{AudioPacket, ClientCounters};
 use bytes::Bytes;
 use hugin_proto::{AudioCodec, Frame, MediaHeader, MediaKind, SubInfo};
 use std::sync::Arc;
@@ -78,6 +78,7 @@ impl AudioSub {
         codec: AudioCodec,
         mut packets: broadcast::Receiver<Arc<AudioPacket>>,
         frames: mpsc::Sender<Frame>,
+        counters: Arc<ClientCounters>,
     ) -> Result<(AudioSub, SubInfo), String> {
         let mut encoder = Encoder::new(codec)?;
         let task = tokio::spawn(async move {
@@ -85,7 +86,8 @@ impl AudioSub {
             loop {
                 let packet = match packets.recv().await {
                     Ok(packet) => packet,
-                    Err(RecvError::Lagged(_)) => {
+                    Err(RecvError::Lagged(missed)) => {
+                        counters.add_audio_packets(missed);
                         gap = true;
                         continue;
                     }
@@ -107,7 +109,10 @@ impl AudioSub {
                 };
                 match frames.try_send(Frame::Media(header, payload)) {
                     Ok(()) => gap = false,
-                    Err(mpsc::error::TrySendError::Full(_)) => gap = true,
+                    Err(mpsc::error::TrySendError::Full(_)) => {
+                        counters.add_audio_packets(1);
+                        gap = true;
+                    }
                     Err(mpsc::error::TrySendError::Closed(_)) => return,
                 }
             }

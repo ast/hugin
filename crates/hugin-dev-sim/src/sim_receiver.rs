@@ -164,6 +164,7 @@ impl Receiver for SimReceiver {
                 live: true,
                 ..ParamFlags::default()
             },
+            role: None,
         };
         vec![(desc, ParamValue::Float(self.noise_dbfs()))]
     }

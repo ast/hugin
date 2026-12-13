@@ -222,8 +222,8 @@ async fn sidebands_give_their_two_tones_only_on_the_right_side() {
 
     let usb = create_channel(&mut client, 7_180_000.0, "usb").await;
     let lsb = create_channel(&mut client, 7_120_000.0, "lsb").await;
-    assert_eq!(usb.passband, (150.0, 2800.0));
-    assert_eq!(lsb.passband, (-2800.0, -150.0));
+    assert_eq!(usb.passband, (150.0, 2850.0));
+    assert_eq!(lsb.passband, (-2850.0, -150.0));
 
     // Two channels run at once.
     for channel in [usb.id, lsb.id] {
@@ -248,7 +248,7 @@ async fn sidebands_give_their_two_tones_only_on_the_right_side() {
     .await;
     assert_eq!(
         (changed[0].demod.as_str(), changed[0].passband),
-        ("hugin.demod.lsb", (-2800.0, -150.0))
+        ("hugin.demod.lsb", (-2850.0, -150.0))
     );
     let audio = listen(&mut client, usb.id).await;
     let residue = level_db(&audio, 700.0);
@@ -271,7 +271,7 @@ async fn morse_is_heard_at_the_chosen_pitch() {
             .iter()
             .map(|(desc, _)| desc.id.as_str())
             .collect::<Vec<_>>(),
-        ["bandwidth", "pitch"]
+        ["bandwidth", "shape", "pitch"]
     );
 
     // The key is down for most of "CQ", so the tone dominates the average.
@@ -289,7 +289,7 @@ async fn morse_is_heard_at_the_chosen_pitch() {
         value: ParamValue::Float(500.0),
     };
     let changed = ok(&mut client, pitch).await;
-    assert_eq!(changed[0].params[1].1, ParamValue::Float(500.0));
+    assert_eq!(changed[0].params[2].1, ParamValue::Float(500.0));
     let audio = listen(&mut client, channel.id).await;
     assert!(
         level_db(&audio, 500.0) > -25.0,
@@ -520,4 +520,108 @@ async fn removing_a_channel_ends_its_audio() {
 
     let (_late, welcome) = Client::connect(&engine.endpoint, "late").await.unwrap();
     assert!(welcome.snapshot.channels.is_empty());
+}
+
+/// Largest step between neighbouring samples.
+fn steepest(audio: &[f32]) -> f32 {
+    audio.windows(2).fold(0.0, |steepest, pair| {
+        steepest.max((pair[1] - pair[0]).abs())
+    })
+}
+
+fn rms_db(audio: &[f32]) -> f64 {
+    let power: f64 = audio.iter().map(|&x| (x as f64).powi(2)).sum::<f64>() / audio.len() as f64;
+    10.0 * power.max(1e-12).log10()
+}
+
+/// Listens to a steady signal while a filter setting that keeps the signal
+/// inside the passband is changed, and checks that nothing is heard of the
+/// change: no gap, no click and no change of level.
+async fn change_while_listening(freq_hz: f64, demod: &str, changes: &[(&str, ParamValue)]) {
+    let engine = start_engine();
+    let (mut client, _) = Client::connect(&engine.endpoint, "listener").await.unwrap();
+    start_sim(&mut client).await;
+    let channel = create_channel(&mut client, freq_hz, demod).await;
+    subscribe(&mut client, 7, channel.id, AudioCodec::Pcm16)
+        .await
+        .unwrap();
+
+    // Let filters and gain control settle, then take a second as reference.
+    frames(&mut client, 7, 25).await;
+    let before = frames(&mut client, 7, 50).await;
+    let mut during = Vec::new();
+    for (id, value) in changes {
+        let cmd = Command::SetChannelParam {
+            channel: channel.id,
+            id: id.to_string(),
+            value: value.clone(),
+        };
+        client.send(&ClientMsg::Cmd { req: 5, cmd }).await.unwrap();
+        // No waiting for the answer: not a packet may be missed here.
+        during.extend(frames(&mut client, 7, 10).await);
+    }
+    during.extend(frames(&mut client, 7, 20).await);
+
+    for (header, _) in before.iter().chain(&during) {
+        assert_eq!(
+            header.flags & MediaHeader::FLAG_DISCONTINUITY,
+            0,
+            "the audio was interrupted"
+        );
+    }
+    // Packets follow each other without a gap.
+    let mut joined = before.clone();
+    joined.extend(during.iter().cloned());
+    for pair in joined.windows(2) {
+        assert_eq!(pair[1].0.t.0 - pair[0].0.t.0, 20_000);
+    }
+
+    let (before, during) = (decode_pcm(&before), decode_pcm(&during));
+    // A click is a step far steeper than anything in the signal itself.
+    let usual = steepest(&before);
+    let seam = steepest(&[before[before.len() - 1], during[0]]);
+    let worst = steepest(&during).max(seam);
+    assert!(
+        worst < usual * 1.5,
+        "a step of {worst} where the signal's steepest is {usual}"
+    );
+    let reference = rms_db(&before);
+    for (index, packet) in during.chunks(960).enumerate() {
+        let level = rms_db(packet);
+        assert!(
+            (level - reference).abs() < 1.0,
+            "packet {index} at {level:.1} dB, {reference:.1} dB before the change"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn changing_the_am_filter_is_not_heard() {
+    // The 1 kHz tone of the station passes every one of these.
+    change_while_listening(
+        7_200_000.0,
+        "am",
+        &[
+            ("bandwidth", ParamValue::Float(5000.0)),
+            ("bandwidth", ParamValue::Float(10_000.0)),
+            ("bandwidth", ParamValue::Float(3000.0)),
+        ],
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn changing_the_sideband_filter_is_not_heard() {
+    // The two tones, 700 and 1900 Hz, pass every one of these.
+    change_while_listening(
+        7_180_000.0,
+        "usb",
+        &[
+            ("high_cut", ParamValue::Float(2400.0)),
+            ("low_cut", ParamValue::Float(400.0)),
+            ("high_cut", ParamValue::Float(3500.0)),
+            ("low_cut", ParamValue::Float(100.0)),
+        ],
+    )
+    .await;
 }

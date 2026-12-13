@@ -1,5 +1,5 @@
 use crate::PluginError;
-use hugin_types::{ParamDesc, ParamValue};
+use hugin_types::{FilterPreset, ParamDesc, ParamValue};
 use num_complex::Complex32;
 
 /// Turns the IQ of one channel into audio. Runs in the real-time audio path
@@ -12,7 +12,17 @@ pub trait Demodulator: Send {
     /// The demodulator's settings and their current values.
     fn params(&self) -> Vec<(ParamDesc, ParamValue)>;
 
+    /// Filter settings worth offering by name, narrowest first. The same
+    /// for every instance.
+    fn presets(&self) -> Vec<FilterPreset> {
+        Vec::new()
+    }
+
     /// Returns the value actually set, which may be the nearest allowed one.
+    ///
+    /// This is called on a demodulator that is running, between calls of
+    /// `process`, and what is heard must not click: the history is kept and
+    /// the change is made gradually where an abrupt one would be heard.
     fn set_param(&mut self, id: &str, value: &ParamValue) -> Result<ParamValue, PluginError>;
 
     /// The band the demodulator listens to, in Hz relative to the channel

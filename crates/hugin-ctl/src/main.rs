@@ -2,13 +2,13 @@
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
-use hugin_client::{AudioDecoder, AudioOutput, Client, ServerEvent};
+use hugin_client::{AudioDecoder, AudioOutput, Client, ServerEvent, write_wav};
 use hugin_proto::WindowKind;
 use hugin_proto::{
-    AudioCodec, ChannelConfig, ChannelState, ClientMsg, Command, Endpoint, MediaKind, ServerMsg,
-    SpectrumConfig, SpectrumFrame, SpectrumSource, StateChange, StreamSpec, Traces,
+    AudioCodec, ChannelConfig, ChannelState, ClientMsg, Command, Endpoint, EngineStats, MediaKind,
+    ServerMsg, SpectrumConfig, SpectrumFrame, SpectrumSource, StateChange, StreamSpec, Traces,
 };
-use hugin_types::{ChannelId, DeviceArgs, ParamValue};
+use hugin_types::{ChannelId, DeviceArgs, FilterPreset, ParamValue};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -28,6 +28,13 @@ struct Args {
 enum Action {
     /// Connect and print the engine's state snapshot.
     Hello,
+    /// Print the engine's statistics: clients, samples delivered and lost,
+    /// and what each DSP thread costs. With --seconds, what changed over
+    /// that time, as rates.
+    Stats {
+        #[arg(long, value_name = "SECONDS")]
+        seconds: Option<f64>,
+    },
     /// Measure the round-trip time to the engine.
     Ping {
         #[arg(long, short = 'n', default_value_t = 4)]
@@ -131,14 +138,74 @@ enum ChannelAction {
     Freq { channel: u32, freq: f64 },
     /// Change a channel's demodulator.
     Demod { channel: u32, demod: String },
-    /// Change a demodulator setting, for example `bandwidth 2400`.
+    /// Change a demodulator setting, for example `bandwidth 2400` or
+    /// `shape sharp`.
     Param {
         channel: u32,
         name: String,
-        value: f64,
+        /// A number, `true` or `false`, or a word.
+        value: String,
     },
+    /// Set a channel's filter to one of its demodulator's presets, for
+    /// example `2.4k`. Without a name, lists the presets.
+    Preset { channel: u32, name: Option<String> },
     /// Remove a channel.
     Remove { channel: u32 },
+}
+
+async fn engine_stats(client: &mut Client) -> Result<EngineStats> {
+    const REQ: u32 = 1;
+    client.send(&ClientMsg::Stats { req: REQ }).await?;
+    loop {
+        if let ServerMsg::Stats { req: REQ, stats } = next_msg(client).await? {
+            return Ok(*stats);
+        }
+    }
+}
+
+/// What changed between two statistics, per second.
+fn print_rates(first: &EngineStats, second: &EngineStats) {
+    let seconds = (second.uptime_us.saturating_sub(first.uptime_us)) as f64 * 1e-6;
+    let (Some(before), Some(after)) = (&first.stream, &second.stream) else {
+        println!("no receiver is streaming");
+        return;
+    };
+    if seconds <= 0.0 {
+        return;
+    }
+    let per_s = |later: u64, earlier: u64| later.saturating_sub(earlier) as f64 / seconds;
+    println!(
+        "samples: {:.0}/s delivered ({:.2} of the sample rate), {:.0}/s lost",
+        per_s(after.delivered_samples, before.delivered_samples),
+        per_s(after.delivered_samples, before.delivered_samples) / after.sample_rate,
+        per_s(after.lost_samples, before.lost_samples),
+    );
+    for worker in &after.workers {
+        let Some(earlier) = before.workers.iter().find(|w| w.name == worker.name) else {
+            continue;
+        };
+        println!(
+            "{:<12} {:5.1} % of a core, {:5.1} % busy, {:.0} samples/s dropped",
+            worker.name,
+            per_s(worker.cpu_ns, earlier.cpu_ns) / 1e7,
+            per_s(worker.busy_ns, earlier.busy_ns) / 1e7,
+            per_s(worker.dropped_samples, earlier.dropped_samples),
+        );
+    }
+    for client in &second.clients {
+        println!(
+            "client {} '{}': {} spectrum rows and {} audio packets missed in all",
+            client.id, client.name, client.spectrum_rows_missed, client.audio_packets_missed
+        );
+    }
+}
+
+/// The preset with a label, however it was typed: `2.4k` finds `2.4 k`.
+fn find_preset<'a>(presets: &'a [FilterPreset], name: &str) -> Option<&'a FilterPreset> {
+    let plain = |text: &str| text.replace(' ', "").to_lowercase();
+    presets
+        .iter()
+        .find(|preset| plain(&preset.label) == plain(name))
 }
 
 /// Short names stand for the built-in demodulators.
@@ -170,6 +237,17 @@ async fn main() -> Result<()> {
 
     match args.action {
         Action::Hello => println!("{welcome:#?}"),
+        Action::Stats { seconds } => {
+            let first = engine_stats(&mut client).await?;
+            match seconds {
+                None => println!("{first:#?}"),
+                Some(seconds) => {
+                    tokio::time::sleep(Duration::from_secs_f64(seconds.max(0.0))).await;
+                    let second = engine_stats(&mut client).await?;
+                    print_rates(&first, &second);
+                }
+            }
+        }
         Action::Ping { count } => {
             for seq in 0..count {
                 let sent = Instant::now();
@@ -277,9 +355,41 @@ async fn main() -> Result<()> {
                 let cmd = Command::SetChannelParam {
                     channel: ChannelId(channel),
                     id: name,
-                    value: ParamValue::Float(value),
+                    value: ParamValue::from_text(&value),
                 };
                 run_command(&mut client, cmd).await?
+            }
+            ChannelAction::Preset { channel, name } => {
+                let state = welcome
+                    .snapshot
+                    .channels
+                    .iter()
+                    .find(|state| state.id == ChannelId(channel))
+                    .with_context(|| format!("there is no channel {channel}"))?;
+                let presets = welcome
+                    .demods
+                    .iter()
+                    .find(|demod| demod.id == state.demod)
+                    .map_or(&[][..], |demod| &demod.presets);
+                let Some(name) = name else {
+                    for preset in presets {
+                        println!("{}", preset.label);
+                    }
+                    return Ok(());
+                };
+                let preset = find_preset(presets, &name).with_context(|| {
+                    let labels: Vec<&str> =
+                        presets.iter().map(|preset| preset.label.as_str()).collect();
+                    format!("no preset '{name}'; there are: {}", labels.join(", "))
+                })?;
+                for (id, value) in &preset.values {
+                    let cmd = Command::SetChannelParam {
+                        channel: ChannelId(channel),
+                        id: id.clone(),
+                        value: value.clone(),
+                    };
+                    run_command(&mut client, cmd).await?;
+                }
             }
             ChannelAction::Remove { channel } => {
                 run_command(&mut client, Command::RemoveChannel(ChannelId(channel))).await?
@@ -478,26 +588,6 @@ async fn record_audio(client: &mut Client, channel: ChannelId, seconds: f64) -> 
     Ok(pcm)
 }
 
-/// Writes 48 kHz, 16-bit, mono PCM as a WAV file.
-fn write_wav(path: &std::path::Path, pcm: &[u8]) -> std::io::Result<()> {
-    const SAMPLE_RATE: u32 = 48_000;
-    let mut file = Vec::with_capacity(44 + pcm.len());
-    file.extend_from_slice(b"RIFF");
-    file.extend_from_slice(&(36 + pcm.len() as u32).to_le_bytes());
-    file.extend_from_slice(b"WAVEfmt ");
-    file.extend_from_slice(&16u32.to_le_bytes());
-    file.extend_from_slice(&1u16.to_le_bytes()); // PCM
-    file.extend_from_slice(&1u16.to_le_bytes()); // mono
-    file.extend_from_slice(&SAMPLE_RATE.to_le_bytes());
-    file.extend_from_slice(&(SAMPLE_RATE * 2).to_le_bytes()); // bytes per second
-    file.extend_from_slice(&2u16.to_le_bytes()); // bytes per frame
-    file.extend_from_slice(&16u16.to_le_bytes()); // bits per sample
-    file.extend_from_slice(b"data");
-    file.extend_from_slice(&(pcm.len() as u32).to_le_bytes());
-    file.extend_from_slice(pcm);
-    std::fs::write(path, file)
-}
-
 /// Sends one command and waits for its result.
 async fn run_command(client: &mut Client, cmd: Command) -> Result<()> {
     const REQ: u32 = 1;
@@ -523,5 +613,27 @@ async fn next_msg(client: &mut Client) -> Result<ServerMsg> {
             ServerEvent::Msg(msg) => return Ok(msg),
             ServerEvent::Media(..) => continue,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn presets_by_name() {
+        let presets = [
+            FilterPreset {
+                label: "2.4 k".into(),
+                values: Vec::new(),
+            },
+            FilterPreset {
+                label: "Wide".into(),
+                values: Vec::new(),
+            },
+        ];
+        assert_eq!(find_preset(&presets, "2.4k").unwrap().label, "2.4 k");
+        assert_eq!(find_preset(&presets, "wide").unwrap().label, "Wide");
+        assert!(find_preset(&presets, "3k").is_none());
     }
 }

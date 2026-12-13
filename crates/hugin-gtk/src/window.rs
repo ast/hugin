@@ -1,0 +1,585 @@
+//! The main window: lays out the widgets and connects them to the session.
+//! What the user does in a widget becomes a call on the session; what the
+//! engine reports is shown by the widgets.
+
+use crate::actions::{Act, ActionStatus, Actions};
+use crate::args::{Args, Codec};
+use crate::context_menu::{self, MenuContent};
+use crate::display_settings::DisplaySettings;
+use crate::format::volume_gain;
+use crate::keys::{self, Binding, Scope};
+use crate::net::{self, Playback, SPECTRUM_SUB, UiEvent};
+use crate::session::Session;
+use crate::settings::Settings;
+use crate::side_panel::{PanelAction, SidePanel};
+use crate::spectrum_view::{MAX_MARKERS, Marker, SpectrumView, ViewAction};
+use crate::status_bar::StatusBar;
+use crate::top_bar::{TopBar, TopBarAction};
+use gtk::prelude::*;
+use gtk::{gdk, glib};
+use hugin_client::AudioOutput;
+use hugin_proto::{AudioCodec, ChannelStatus, Endpoint, WindowKind};
+use std::cell::{Cell, OnceCell, RefCell};
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::time::Duration;
+
+const OPUS_BITRATE: u32 = 32_000;
+
+/// Spectrum rows to let pass before the levels are fitted on first use:
+/// about a second, so that the engine's FFT has filled.
+const FIT_AFTER_ROWS: u32 = 25;
+
+/// How long settings wait for further changes before they are written.
+const SAVE_DELAY: Duration = Duration::from_millis(500);
+
+mod perform;
+
+pub struct Window {
+    app: gtk::Application,
+    /// The program's actions; set once the window exists to carry them out.
+    actions: OnceCell<Actions>,
+    /// Which keys do what.
+    bindings: Vec<Binding>,
+    /// The menu on the display, while it is up.
+    menu: RefCell<Option<gtk::PopoverMenu>>,
+    /// Volume control position, 0 to 1, and whether sound is off for now.
+    volume: Cell<f64>,
+    muted: Cell<bool>,
+    args: Args,
+    session: Session,
+    top_bar: TopBar,
+    view: SpectrumView,
+    panel: SidePanel,
+    status_bar: StatusBar,
+    settings: Cell<Settings>,
+    settings_path: PathBuf,
+    /// Rows received while the levels were still to be fitted.
+    rows_seen: Cell<u32>,
+    /// Changed settings are waiting to be written.
+    save_pending: Cell<bool>,
+    /// Keeps the sound card open.
+    _audio: Option<AudioOutput>,
+}
+
+impl Window {
+    /// Builds the window, connects to the engine and shows the window.
+    pub fn open(app: &gtk::Application, args: Args) -> Rc<Window> {
+        let endpoint = args.connect.clone().unwrap_or_else(Endpoint::default_unix);
+
+        // Sound card, unless told otherwise. Without one the display still
+        // works.
+        let codec = match args.codec {
+            Some(Codec::Pcm) => AudioCodec::Pcm16,
+            Some(Codec::Opus) => AudioCodec::Opus {
+                bitrate: OPUS_BITRATE,
+            },
+            None if matches!(endpoint, Endpoint::Tcp(_)) => AudioCodec::Opus {
+                bitrate: OPUS_BITRATE,
+            },
+            None => AudioCodec::Pcm16,
+        };
+        let audio = if args.no_audio {
+            None
+        } else {
+            AudioOutput::open()
+                .inspect_err(|reason| eprintln!("hugin-gtk: no audio output: {reason}"))
+                .ok()
+        };
+        let sink = audio.as_ref().map(AudioOutput::sink);
+        if let Some(sink) = &sink {
+            sink.set_volume(volume_gain(args.volume));
+        }
+        let playback = sink.clone().map(|sink| Playback { sink, codec });
+        let (to_engine, ui_events) = net::spawn(endpoint, playback);
+
+        let settings_path = Settings::path();
+        let settings = Settings::load(&settings_path);
+        let (bindings, problems) = keys::load(&keys::path());
+        for problem in problems {
+            eprintln!("hugin-gtk: {problem}");
+        }
+
+        let window = Rc::new(Window {
+            app: app.clone(),
+            actions: OnceCell::new(),
+            bindings,
+            menu: RefCell::new(None),
+            volume: Cell::new(args.volume.clamp(0.0, 1.0)),
+            muted: Cell::new(false),
+            session: Session::new(to_engine, sink, codec, !args.no_audio),
+            top_bar: TopBar::new(),
+            view: SpectrumView::new(),
+            panel: SidePanel::new(),
+            status_bar: StatusBar::new(),
+            settings: Cell::new(settings),
+            settings_path,
+            rows_seen: Cell::new(0),
+            save_pending: Cell::new(false),
+            _audio: audio,
+            args,
+        });
+
+        // What the command line asks for is shown, but only kept if the
+        // user then changes something.
+        let mut display = settings.display;
+        if let Some(reference) = window.args.reference {
+            display.spectrum_ref_db = reference;
+        }
+        if let Some(range) = window.args.range {
+            display.spectrum_range_db = range;
+        }
+        let display = display.normalized();
+        window.view.set_display(display);
+        window.panel.show_display(display);
+        window.panel.set_revealed(settings.panel_revealed);
+        window.top_bar.show_panel_revealed(settings.panel_revealed);
+        window.top_bar.show_volume(window.volume.get());
+
+        // From here on whatever can be done is an action, carried out by
+        // `perform`: for menus, keys, scripts and the controls alike.
+        let actions = Actions::install(
+            app,
+            glib::clone!(
+                #[weak]
+                window,
+                move |act| window.perform(act)
+            ),
+        );
+        let _ = window.actions.set(actions);
+        window.bind_keys();
+        window.view.set_start(window.args.center, window.args.span);
+
+        window.top_bar.on_action(glib::clone!(
+            #[weak]
+            window,
+            move |action| window.on_top_bar(action)
+        ));
+        window.view.on_action(glib::clone!(
+            #[weak]
+            window,
+            move |action| window.on_view(action)
+        ));
+        window.panel.on_action(glib::clone!(
+            #[weak]
+            window,
+            move |action| window.on_panel(action)
+        ));
+
+        let body = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        body.set_vexpand(true);
+        body.append(&window.panel);
+        body.append(&gtk::Separator::new(gtk::Orientation::Vertical));
+        body.append(&window.view);
+        let layout = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        layout.append(&window.top_bar);
+        layout.append(&body);
+        layout.append(&window.status_bar);
+
+        let toplevel = gtk::ApplicationWindow::builder()
+            .application(app)
+            .title("Hugin")
+            .default_width(1200)
+            .default_height(700)
+            .child(&layout)
+            .build();
+        // The toplevel keeps the window's logic alive, and writes what has
+        // not been written yet when it closes.
+        toplevel.connect_close_request(glib::clone!(
+            #[strong]
+            window,
+            move |_| {
+                window.save_now();
+                glib::Propagation::Proceed
+            }
+        ));
+
+        glib::spawn_future_local(glib::clone!(
+            #[weak]
+            window,
+            async move {
+                while let Ok(event) = ui_events.recv().await {
+                    window.on_event(event);
+                }
+            }
+        ));
+
+        window.save_periodically();
+        window.sync_actions();
+        toplevel.present();
+        // Keys bound to the display work from the start.
+        window.view.focus();
+        window
+    }
+
+    fn on_event(&self, event: UiEvent) {
+        match event {
+            UiEvent::Connected(welcome) => {
+                self.session
+                    .connected(*welcome, self.args.mode.as_deref(), self.args.tune);
+                self.top_bar.set_modes(&self.session.demods());
+                self.refresh();
+            }
+            UiEvent::Msg(msg) => {
+                let about_spectrum = self.session.handle(msg);
+                self.refresh();
+                // The number of bins worth asking for depends on the FFT.
+                if about_spectrum {
+                    self.subscribe_spectrum();
+                }
+            }
+            UiEvent::Spectrum(header, frame) => {
+                if header.sub == SPECTRUM_SUB {
+                    self.view.push_row(&frame);
+                    self.fit_on_first_use();
+                }
+            }
+            UiEvent::Disconnected(reason) => {
+                self.session
+                    .set_fault(format!("Not connected to the engine: {reason}"));
+                self.refresh();
+            }
+        }
+    }
+
+    /// Shows the session's state in every widget.
+    fn refresh(&self) {
+        let channel = self.session.channel();
+        let band = self.session.band();
+
+        if let Some(mode) = self.session.mode() {
+            self.top_bar.show_mode(&mode);
+        }
+        // Without a channel the tuned display shows, dimmed, where one
+        // would start: the receiver's centre.
+        match &channel {
+            Some(channel) => self.top_bar.show_tuned(
+                channel.freq_hz,
+                false,
+                channel.status == ChannelStatus::OutOfBand,
+            ),
+            None => self
+                .top_bar
+                .show_tuned(band.map_or(0.0, |(center, _)| center), true, false),
+        }
+        self.top_bar.show_center(band.map(|(center, _)| center));
+
+        let presets: Vec<String> = self
+            .session
+            .presets()
+            .into_iter()
+            .map(|preset| preset.label)
+            .collect();
+        let active = self.session.active_preset();
+        self.top_bar
+            .show_presets(&presets, active, channel.is_some());
+        self.panel
+            .show_state(&self.session.state(), channel.as_ref(), &presets, active);
+
+        let selected = self.session.selected();
+        let markers: Vec<Marker> = self
+            .session
+            .state()
+            .channels
+            .iter()
+            .take(MAX_MARKERS)
+            .map(|channel| Marker {
+                low_hz: channel.freq_hz + channel.passband.0 as f64,
+                high_hz: channel.freq_hz + channel.passband.1 as f64,
+                center_hz: channel.freq_hz,
+                selected: selected == Some(channel.id),
+            })
+            .collect();
+        self.view.set_markers(markers);
+        self.view.set_band(band);
+
+        self.status_bar.show(&self.session.status());
+        self.sync_actions();
+    }
+
+    /// Shows the program's state in its actions: what menus mark as chosen
+    /// and scripts can read.
+    fn sync_actions(&self) {
+        let Some(actions) = self.actions.get() else {
+            return;
+        };
+        let presets = self.session.presets();
+        let window = match self.session.state().spectrum.window {
+            WindowKind::Hann => "hann",
+            WindowKind::Hamming => "hamming",
+            WindowKind::BlackmanHarris => "blackman-harris",
+        };
+        actions.sync(&ActionStatus {
+            mode: self.session.mode().unwrap_or_default(),
+            preset: self
+                .session
+                .active_preset()
+                .and_then(|index| presets.get(index))
+                .map(|preset| preset.label.clone())
+                .unwrap_or_default(),
+            decay: self.view.display().decay_db_per_s as f64,
+            window: window.to_string(),
+            panel: self.settings.get().panel_revealed,
+            streaming: self.session.streaming(),
+            muted: self.muted.get(),
+            has_channel: self.session.channel().is_some(),
+            has_device: self.session.band().is_some(),
+        });
+    }
+
+    /// Puts the key bindings to work: those for anywhere on the
+    /// application, those for the display on the display.
+    fn bind_keys(&self) {
+        let mut anywhere: Vec<(&str, Vec<&str>)> = Vec::new();
+        let on_display = gtk::ShortcutController::new();
+        for binding in &self.bindings {
+            // Checked when they were loaded; the key itself only now, as
+            // that takes GTK.
+            let Ok((name, target)) = keys::parse_action(&binding.action) else {
+                continue;
+            };
+            let Some(trigger) = gtk::ShortcutTrigger::parse_string(&binding.accel) else {
+                eprintln!("hugin-gtk: '{}' is not a key", binding.accel);
+                continue;
+            };
+            match binding.scope {
+                Scope::Anywhere => match anywhere
+                    .iter_mut()
+                    .find(|(action, _)| *action == binding.action)
+                {
+                    Some((_, accels)) => accels.push(&binding.accel),
+                    None => anywhere.push((&binding.action, vec![&binding.accel])),
+                },
+                Scope::Display => {
+                    let action = gtk::NamedAction::new(&format!("app.{name}"));
+                    let shortcut = gtk::Shortcut::new(Some(trigger), Some(action));
+                    shortcut.set_arguments(target.as_ref());
+                    on_display.add_shortcut(shortcut);
+                }
+            }
+        }
+        for (action, accels) in anywhere {
+            self.app.set_accels_for_action(action, &accels);
+        }
+        self.view.add_controller(on_display);
+    }
+
+    /// The key bound to an action on the display, for showing in a menu.
+    fn display_key(&self, name: &str, target: Option<&glib::Variant>) -> Option<String> {
+        self.bindings
+            .iter()
+            .filter(|binding| binding.scope == Scope::Display)
+            .find(|binding| {
+                keys::parse_action(&binding.action)
+                    .is_ok_and(|(bound, value)| bound == name && value.as_ref() == target)
+            })
+            .map(|binding| binding.accel.clone())
+    }
+
+    /// Brings up the menu at a spot on the display.
+    fn show_menu(&self, x: f64, y: f64, freq_hz: f64) {
+        self.close_menu();
+        let modes: Vec<(String, String)> = self
+            .session
+            .demods()
+            .iter()
+            .map(|demod| (demod.id.clone(), demod.name.clone()))
+            .collect();
+        let has_channel = self.session.channel();
+        let presets: Vec<String> = match &has_channel {
+            Some(_) => self
+                .session
+                .presets()
+                .into_iter()
+                .map(|p| p.label)
+                .collect(),
+            None => Vec::new(),
+        };
+        let has_shape = has_channel
+            .as_ref()
+            .is_some_and(|channel| channel.params.iter().any(|(desc, _)| desc.id == "shape"));
+        let model = context_menu::build(&MenuContent {
+            freq_hz,
+            modes: &modes,
+            presets: &presets,
+            has_shape,
+            key: &|name, target| self.display_key(name, target),
+        });
+
+        let menu = gtk::PopoverMenu::from_model(Some(&model));
+        menu.set_parent(&self.view);
+        menu.set_has_arrow(false);
+        menu.set_halign(gtk::Align::Start);
+        menu.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+        let view = self.view.downgrade();
+        menu.connect_closed(move |menu| {
+            // After the item that was chosen has done its thing, which
+            // still needs to know where "here" is.
+            let (menu, view) = (menu.clone(), view.clone());
+            glib::idle_add_local_once(move || {
+                if let Some(view) = view.upgrade() {
+                    view.menu_closed();
+                    view.focus();
+                }
+                menu.unparent();
+            });
+        });
+        menu.popup();
+        *self.menu.borrow_mut() = Some(menu);
+    }
+
+    fn close_menu(&self) {
+        if let Some(menu) = self.menu.borrow_mut().take() {
+            menu.popdown();
+        }
+    }
+
+    fn subscribe_spectrum(&self) {
+        if let Some(request) = self.view.spectrum_request(self.session.bin_hz()) {
+            self.session.subscribe_spectrum(request);
+        }
+    }
+
+    /// What the user does with a control is carried out as the action it
+    /// stands for, so that a control, a key and a script do the same.
+    fn on_top_bar(&self, action: TopBarAction) {
+        self.perform(match action {
+            TopBarAction::Tune(hz) => Act::Tune(hz),
+            TopBarAction::Center(hz) => Act::Center(hz),
+            TopBarAction::Mode(demod) => Act::Mode(demod),
+            TopBarAction::Preset(index) => match self.session.presets().get(index) {
+                Some(preset) => Act::Preset(preset.label.clone()),
+                None => return,
+            },
+            TopBarAction::Volume(position) => Act::Volume(position),
+            TopBarAction::PanelRevealed(revealed) => Act::Panel(revealed),
+        });
+    }
+
+    fn on_view(&self, action: ViewAction) {
+        match action {
+            ViewAction::Tune(hz) => self.perform(Act::Tune(hz)),
+            ViewAction::TuneSteps { steps, step_hz } => {
+                self.perform(Act::TuneStep(steps * step_hz as i32))
+            }
+            // Followed with the pointer, not asked for by name: these are
+            // not actions.
+            ViewAction::PassbandEdge { edge, freq_hz } => {
+                self.session.move_passband_edge(edge, freq_hz);
+                self.refresh();
+            }
+            ViewAction::Menu { x, y, freq_hz } => self.show_menu(x, y, freq_hz),
+            ViewAction::ViewChanged => self.subscribe_spectrum(),
+            ViewAction::Display(display) => {
+                self.panel.show_display(display);
+                self.keep_display(display);
+                self.sync_actions();
+            }
+            ViewAction::Fault(fault) => {
+                self.session.set_fault(fault);
+                self.refresh();
+            }
+        }
+    }
+
+    /// Carries out what the user did in the settings panel.
+    fn on_panel(&self, action: PanelAction) {
+        match action {
+            // The panel hands over values of the setting's own type, which
+            // go to the engine as they are.
+            PanelAction::ChannelParam(id, value) => {
+                self.session.set_channel_param(id, value);
+                self.refresh();
+            }
+            PanelAction::DeviceParam(id, value) => self.session.set_device_param(id, value),
+            PanelAction::Preset(index) => {
+                if let Some(preset) = self.session.presets().get(index) {
+                    self.perform(Act::Preset(preset.label.clone()));
+                }
+            }
+            PanelAction::Run(run) => self.perform(Act::Stream(run)),
+            PanelAction::SampleRate(hz) => self.perform(Act::SampleRate(hz)),
+            PanelAction::FftSize(fft_size) => self.perform(Act::FftSize(fft_size as i32)),
+            PanelAction::Window(window) => self.session.set_spectrum(|s| s.window = window),
+            PanelAction::RowsPerSecond(rows) => self.perform(Act::RowsPerSecond(rows as f64)),
+            // The panel edits the display settings as a whole.
+            PanelAction::Display(display) => {
+                self.set_display(display);
+                self.sync_actions();
+            }
+            PanelAction::FitLevels => self.perform(Act::FitLevels),
+            PanelAction::ResetDisplay => self.perform(Act::ResetDisplay),
+        }
+    }
+
+    /// A fixed scale has to start somewhere: the first time the program
+    /// runs, the levels are fitted once to what the receiver delivers.
+    /// After that they stay as they are until the user changes them.
+    fn fit_on_first_use(&self) {
+        let overridden = self.args.reference.is_some() || self.args.range.is_some();
+        if self.settings.get().levels_chosen || overridden {
+            return;
+        }
+        let rows = self.rows_seen.get() + 1;
+        self.rows_seen.set(rows);
+        if rows >= FIT_AFTER_ROWS
+            && let Some(display) = self.view.fitted(self.view.display())
+        {
+            self.set_display(display);
+        }
+    }
+
+    /// Uses new scales and layout everywhere.
+    fn set_display(&self, display: DisplaySettings) {
+        self.view.set_display(display);
+        self.panel.show_display(display);
+        self.keep_display(display);
+    }
+
+    fn keep_display(&self, display: DisplaySettings) {
+        let mut settings = self.settings.get();
+        settings.display = display;
+        settings.levels_chosen = true;
+        self.keep(settings);
+    }
+
+    /// Remembers `settings`, and writes them once they stop changing.
+    fn keep(&self, settings: Settings) {
+        if self.settings.replace(settings) == settings {
+            return;
+        }
+        self.save_pending.set(true);
+    }
+
+    /// Writes the settings if they have changed since they were last
+    /// written.
+    fn save_now(&self) {
+        if !self.save_pending.replace(false) {
+            return;
+        }
+        if let Err(reason) = self.settings.get().save(&self.settings_path) {
+            eprintln!(
+                "hugin-gtk: cannot save {}: {reason}",
+                self.settings_path.display()
+            );
+        }
+    }
+
+    /// Writes changed settings every now and then, so that a drag of a
+    /// scale is one write and a crash loses little.
+    fn save_periodically(self: &Rc<Self>) {
+        glib::timeout_add_local(
+            SAVE_DELAY,
+            glib::clone!(
+                #[weak(rename_to = window)]
+                self,
+                #[upgrade_or]
+                glib::ControlFlow::Break,
+                move || {
+                    window.save_now();
+                    glib::ControlFlow::Continue
+                }
+            ),
+        );
+    }
+}

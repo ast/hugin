@@ -19,6 +19,8 @@ hugin-dev-airspyhf = { workspace = true, optional = true }
 hugin-plugins.workspace = true
 anyhow.workspace = true
 clap.workspace = true
+mdns-sd.workspace = true
+nix.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true

@@ -1,5 +1,5 @@
 use hugin_plugin_api::PluginError;
-use hugin_types::{ParamDesc, ParamFlags, ParamKind, ParamValue};
+use hugin_types::{FilterPreset, ParamDesc, ParamFlags, ParamKind, ParamRole, ParamValue};
 
 /// A numeric demodulator setting in hertz.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -10,6 +10,7 @@ pub(crate) struct Setting {
     pub(crate) max: f64,
     pub(crate) step: f64,
     pub(crate) default: f64,
+    pub(crate) role: Option<ParamRole>,
 }
 
 impl Setting {
@@ -30,6 +31,7 @@ impl Setting {
                 live: true,
                 ..ParamFlags::default()
             },
+            role: self.role,
         };
         (desc, ParamValue::Float(value))
     }
@@ -43,5 +45,16 @@ impl Setting {
                 reason: "expected a number".into(),
             }),
         }
+    }
+}
+
+/// A preset that sets one or two numeric settings.
+pub(crate) fn preset(label: &str, values: &[(&Setting, f64)]) -> FilterPreset {
+    FilterPreset {
+        label: label.into(),
+        values: values
+            .iter()
+            .map(|(setting, value)| (setting.id.to_string(), ParamValue::Float(*value)))
+            .collect(),
     }
 }
