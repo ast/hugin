@@ -3,24 +3,29 @@
 
 mod colormap;
 mod decay;
+mod frequency_display;
 mod net;
+mod param_group;
 mod renderer;
 mod scales;
+mod side_panel;
 mod view;
 
 use clap::{Parser, ValueEnum};
+use frequency_display::FrequencyDisplay;
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
 use hugin_client::{AudioOutput, AudioSink};
 use hugin_proto::{
     AudioCodec, ChannelConfig, ChannelState, ChannelStatus, ClientMsg, Command, DemodDesc,
-    Endpoint, EngineState, ServerMsg, SpectrumFrame, SpectrumSource, StateChange, StreamSpec,
-    Traces,
+    Endpoint, EngineState, ServerMsg, SpectrumConfig, SpectrumFrame, SpectrumSource, StateChange,
+    StreamSpec, Traces,
 };
 use hugin_types::ChannelId;
 use net::{AUDIO_SUB, Playback, SPECTRUM_SUB, UiEvent};
 use renderer::{Marker, Renderer};
 use scales::{ScaleOverlay, Scales};
+use side_panel::{PanelAction, SidePanel};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use tokio::sync::mpsc;
@@ -88,22 +93,6 @@ const MAX_FPS: u8 = 25;
 
 const OPUS_BITRATE: u32 = 32_000;
 
-/// FFT lengths offered in the control bar.
-const FFT_SIZES: [(&str, u32); 4] = [
-    ("FFT 16k", 1 << 14),
-    ("FFT 64k", 1 << 16),
-    ("FFT 256k", 1 << 18),
-    ("FFT 1M", 1 << 20),
-];
-
-/// Trace decay speeds offered in the control bar, in dB per second.
-const DECAYS: [(&str, Option<f32>); 4] = [
-    ("No decay", None),
-    ("Slow decay", Some(10.0)),
-    ("Medium decay", Some(30.0)),
-    ("Fast decay", Some(60.0)),
-];
-
 /// Tuning step of Shift+scroll, in Hz.
 const FINE_TUNE_HZ: f64 = 10.0;
 
@@ -119,15 +108,16 @@ struct Ui {
     area: gtk::GLArea,
     scales: ScaleOverlay,
     status: gtk::Label,
-    tuned: gtk::Label,
-    /// The receiver's centre frequency in MHz, editable.
-    center: gtk::Entry,
+    /// The frequency being listened to.
+    tuned: FrequencyDisplay,
+    /// The frequency the receiver hardware is centred on.
+    center: FrequencyDisplay,
     /// The centre frequency the display was last arranged around.
     shown_center: Cell<Option<f64>>,
-    /// FFT length of the engine's spectrum.
-    fft: gtk::DropDown,
-    /// How fast the trace falls after a signal disappears.
-    decay: gtk::DropDown,
+    /// Settings beside the display.
+    panel: Rc<SidePanel>,
+    /// Display levels fixed by the user, instead of following the band.
+    fixed_levels: Cell<Option<(f32, f32)>>,
     mode: gtk::DropDown,
     mode_names: gtk::StringList,
     /// Keeps the sound card open.
@@ -280,7 +270,6 @@ impl Ui {
         if previous == Some(center) {
             return;
         }
-        self.center.set_text(&format!("{:.6}", center / 1e6));
         // Move the view by as much as the band moved, keeping the zoom.
         if let (Some(previous), Some(mut view)) = (previous, self.view.get()) {
             view.center_hz += center - previous;
@@ -288,16 +277,27 @@ impl Ui {
         }
     }
 
-    /// Retunes the receiver to what was typed into the centre field.
-    fn on_center_entered(&self) {
-        let text = self.center.text().trim().replace(',', ".");
-        match text.parse::<f64>() {
-            Ok(mhz) if mhz.is_finite() && mhz >= 0.0 => self.send(Command::SetCenter(mhz * 1e6)),
-            _ => {
-                *self.refusal.borrow_mut() = format!("'{text}' is not a frequency in MHz");
-                self.refresh();
-            }
+    /// Tunes to a frequency the user asked for, wherever it is. If the
+    /// receiver's band does not reach it, the receiver is moved so that it
+    /// does, keeping the channel where it sat within the band if possible.
+    /// The centre display shows that this happened.
+    fn tune_anywhere(&self, freq_hz: f64) {
+        let band = self
+            .state
+            .borrow()
+            .device
+            .as_ref()
+            .map(|device| (device.center_hz, device.sample_rate));
+        if let Some((center, rate)) = band
+            && (freq_hz - center).abs() > 0.45 * rate
+        {
+            let offset = self
+                .channel()
+                .map_or(0.0, |channel| channel.freq_hz - center)
+                .clamp(-0.25 * rate, 0.25 * rate);
+            self.send(Command::SetCenter(freq_hz - offset));
         }
+        self.tune(freq_hz);
     }
 
     /// The demodulator chosen in the mode selector.
@@ -394,21 +394,29 @@ impl Ui {
             self.syncing_mode.set(false);
         }
 
-        let fft_size = self.state.borrow().spectrum.fft_size;
-        if let Some(index) = FFT_SIZES.iter().position(|&(_, size)| size == fft_size)
-            && self.fft.selected() != index as u32
-        {
-            self.syncing_mode.set(true);
-            self.fft.set_selected(index as u32);
-            self.syncing_mode.set(false);
-        }
+        self.panel
+            .sync(&self.state.borrow(), channel.as_ref(), self.db_range.get());
         // Channel markers are part of the GL picture.
         self.area.queue_render();
 
-        self.tuned.set_text(&match &channel {
-            Some(channel) => format_hz(channel.freq_hz, 1.0),
-            None => "click the spectrum to tune".to_string(),
-        });
+        // Without a channel the tuned display shows, dimmed, where one
+        // would start: the receiver's centre.
+        let device_center = self
+            .state
+            .borrow()
+            .device
+            .as_ref()
+            .map(|device| device.center_hz);
+        match &channel {
+            Some(channel) => self.tuned.show(
+                channel.freq_hz,
+                false,
+                channel.status == ChannelStatus::OutOfBand,
+            ),
+            None => self.tuned.show(device_center.unwrap_or(0.0), true, false),
+        }
+        self.center
+            .show(device_center.unwrap_or(0.0), device_center.is_none(), false);
 
         let fault = self.fault.borrow();
         let refusal = self.refusal.borrow();
@@ -528,11 +536,12 @@ impl Ui {
                     self.area.queue_render();
                     if let Some(wanted) = level_range(frame.trace(0)) {
                         let (low, high) = self.db_range.get();
-                        let range = (
+                        let range = self.fixed_levels.get().unwrap_or((
                             low + (wanted.0 - low) * RANGE_TRACKING,
                             high + (wanted.1 - high) * RANGE_TRACKING,
-                        );
+                        ));
                         self.db_range.set(range);
+                        self.panel.show_levels(range);
                         self.update_scales();
                     }
                 }
@@ -553,7 +562,7 @@ impl Ui {
         }
         match load_gl().and_then(Renderer::new) {
             Ok(mut renderer) => {
-                renderer.set_decay(DECAYS[self.decay.selected() as usize % DECAYS.len()].1);
+                renderer.set_decay(self.panel.decay());
                 *self.renderer.borrow_mut() = Some(renderer);
             }
             Err(reason) => {
@@ -593,6 +602,48 @@ impl Ui {
         }
     }
 
+    /// Carries out what the user did in the settings panel.
+    fn on_panel(&self, action: PanelAction) {
+        let spectrum = self.state.borrow().spectrum;
+        match action {
+            PanelAction::ChannelParam(id, value) => {
+                if let Some(channel) = self.selected.get() {
+                    self.send(Command::SetChannelParam { channel, id, value });
+                }
+            }
+            PanelAction::DeviceParam(id, value) => self.send(Command::SetDeviceParam { id, value }),
+            PanelAction::Run(true) => self.send(Command::StartStream),
+            PanelAction::Run(false) => self.send(Command::StopStream),
+            PanelAction::SampleRate(hz) => self.send(Command::SetSampleRate(hz)),
+            PanelAction::FftSize(fft_size) => self.send(Command::SetSpectrum(SpectrumConfig {
+                fft_size,
+                ..spectrum
+            })),
+            PanelAction::Window(window) => {
+                self.send(Command::SetSpectrum(SpectrumConfig { window, ..spectrum }))
+            }
+            PanelAction::RowsPerSecond(rows_per_s) => {
+                self.send(Command::SetSpectrum(SpectrumConfig {
+                    rows_per_s,
+                    ..spectrum
+                }))
+            }
+            PanelAction::Decay(decay) => {
+                if let Some(renderer) = self.renderer.borrow_mut().as_mut() {
+                    renderer.set_decay(decay);
+                }
+            }
+            PanelAction::Levels(levels) => {
+                self.fixed_levels.set(levels);
+                if let Some(levels) = levels {
+                    self.db_range.set(levels);
+                    self.update_scales();
+                    self.area.queue_render();
+                }
+            }
+        }
+    }
+
     /// Hands the overlay what it should show. Cheap to call: the overlay
     /// only redraws if something on it changed.
     fn update_scales(&self) {
@@ -618,7 +669,7 @@ impl Ui {
         self.tune_scroll.set(pending - notches);
         if notches != 0.0 {
             // Scrolling up gives negative deltas and raises the frequency.
-            self.tune(tune_step(channel.freq_hz, -notches as i32, step_hz));
+            self.tune_anywhere(tune_step(channel.freq_hz, -notches as i32, step_hz));
         }
     }
 
@@ -630,7 +681,7 @@ impl Ui {
         let step = 10f64
             .powf((view.span_hz / width).log10().floor())
             .clamp(1.0, 1000.0);
-        self.tune((view.freq_at(x / width) / step).round() * step);
+        self.tune_anywhere((view.freq_at(x / width) / step).round() * step);
     }
 }
 
@@ -759,15 +810,20 @@ fn build(app: &gtk::Application, args: Args) {
     display.add_overlay(&scales);
 
     // Controls above the display.
-    let tuned = gtk::Label::new(None);
-    tuned.set_xalign(0.0);
-    tuned.set_hexpand(true);
-    tuned.add_css_class("title-2");
-    tuned.add_css_class("numeric");
+    let tuned = FrequencyDisplay::new(2.3);
+    tuned.set_tooltip_text(Some(
+        "Tuned frequency. Scroll over a digit or click its upper or lower half to change it; \
+         right-click clears the digits below; type a number in MHz and press Enter.",
+    ));
+    let center = FrequencyDisplay::new(1.25);
+    center.set_tooltip_text(Some(
+        "Centre frequency of the receiver hardware. Changed like the tuned frequency.",
+    ));
 
     let mode_names = gtk::StringList::new(&[]);
     let mode = gtk::DropDown::new(Some(mode_names.clone()), gtk::Expression::NONE);
     mode.set_tooltip_text(Some("Demodulator"));
+    mode.set_valign(gtk::Align::Center);
 
     let volume = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, 1.0, 0.01);
     volume.set_value(args.volume.clamp(0.0, 1.0));
@@ -775,35 +831,43 @@ fn build(app: &gtk::Application, args: Args) {
     volume.set_width_request(160);
     volume.set_tooltip_text(Some("Volume"));
 
+    let panel = SidePanel::new();
+    let panel_toggle = gtk::ToggleButton::new();
+    panel_toggle.set_icon_name("sidebar-show-symbolic");
+    panel_toggle.set_active(true);
+    panel_toggle.set_valign(gtk::Align::Center);
+    panel_toggle.set_tooltip_text(Some("Show or hide the settings panel"));
+    panel_toggle.connect_toggled(glib::clone!(
+        #[strong]
+        panel,
+        move |toggle| panel.set_revealed(toggle.is_active())
+    ));
     let controls = gtk::Box::new(gtk::Orientation::Horizontal, 12);
     controls.set_margin_start(8);
     controls.set_margin_end(8);
     controls.set_margin_top(6);
     controls.set_margin_bottom(6);
-    let center = gtk::Entry::new();
-    center.set_width_chars(11);
-    center.set_max_width_chars(11);
-    center.set_input_purpose(gtk::InputPurpose::Number);
-    center.set_tooltip_text(Some(
-        "Receiver centre frequency in MHz; press Enter to retune",
-    ));
-
-    controls.append(&tuned);
-    controls.append(&gtk::Label::new(Some("Centre")));
-    controls.append(&center);
-    controls.append(&gtk::Label::new(Some("MHz")));
-    let fft = gtk::DropDown::from_strings(&FFT_SIZES.map(|(label, _)| label));
-    fft.set_selected(2);
-    fft.set_tooltip_text(Some(
-        "FFT length: longer shows finer frequency detail but blurs short signals in time",
-    ));
-    let decay = gtk::DropDown::from_strings(&DECAYS.map(|(label, _)| label));
-    decay.set_selected(2);
-    decay.set_tooltip_text(Some("How fast the trace falls after a signal disappears"));
-
-    controls.append(&fft);
-    controls.append(&decay);
+    // What is heard, large and first; what the hardware is set to, smaller
+    // and apart. Each has its caption, so neither can be taken for the other.
+    let captioned = |caption: &str, display: &FrequencyDisplay| {
+        let label = gtk::Label::new(Some(caption));
+        label.set_xalign(0.0);
+        label.add_css_class("caption");
+        label.add_css_class("dim-label");
+        let column = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        column.set_valign(gtk::Align::Center);
+        column.append(&label);
+        column.append(display);
+        column
+    };
+    let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    spacer.set_hexpand(true);
+    controls.append(&panel_toggle);
+    controls.append(&captioned("TUNED  ·  Hz", &tuned));
+    // The mode belongs to the tuned channel, so it sits beside it.
     controls.append(&mode);
+    controls.append(&spacer);
+    controls.append(&captioned("RECEIVER CENTRE  ·  Hz", &center));
     controls.append(&gtk::Label::new(Some("Volume")));
     controls.append(&volume);
 
@@ -816,8 +880,13 @@ fn build(app: &gtk::Application, args: Args) {
     status.set_ellipsize(gtk::pango::EllipsizeMode::End);
 
     let layout = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    let body = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    body.set_vexpand(true);
+    body.append(panel.widget());
+    body.append(&gtk::Separator::new(gtk::Orientation::Vertical));
+    body.append(&display);
     layout.append(&controls);
-    layout.append(&display);
+    layout.append(&body);
     layout.append(&status);
 
     // Sound card, unless told otherwise. Without one the display still works.
@@ -851,11 +920,11 @@ fn build(app: &gtk::Application, args: Args) {
         area: area.clone(),
         scales: scales.clone(),
         status,
-        tuned,
+        tuned: tuned.clone(),
         center: center.clone(),
         shown_center: Cell::new(None),
-        fft: fft.clone(),
-        decay: decay.clone(),
+        panel: Rc::clone(&panel),
+        fixed_levels: Cell::new(None),
         mode: mode.clone(),
         mode_names,
         _audio: audio,
@@ -907,34 +976,20 @@ fn build(app: &gtk::Application, args: Args) {
         move |_, _, _| ui.subscribe_spectrum()
     ));
 
-    center.connect_activate(glib::clone!(
+    tuned.on_change(glib::clone!(
         #[strong]
         ui,
-        move |_| ui.on_center_entered()
+        move |hz| ui.tune_anywhere(hz)
     ));
-    fft.connect_selected_notify(glib::clone!(
+    center.on_change(glib::clone!(
         #[strong]
         ui,
-        move |fft| {
-            if ui.syncing_mode.get() {
-                return;
-            }
-            let current = ui.state.borrow().spectrum;
-            let fft_size = FFT_SIZES[fft.selected() as usize % FFT_SIZES.len()].1;
-            ui.send(Command::SetSpectrum(hugin_proto::SpectrumConfig {
-                fft_size,
-                ..current
-            }));
-        }
+        move |hz| ui.send(Command::SetCenter(hz))
     ));
-    decay.connect_selected_notify(glib::clone!(
+    panel.on_action(glib::clone!(
         #[strong]
         ui,
-        move |decay| {
-            if let Some(renderer) = ui.renderer.borrow_mut().as_mut() {
-                renderer.set_decay(DECAYS[decay.selected() as usize % DECAYS.len()].1);
-            }
-        }
+        move |action| ui.on_panel(action)
     ));
     mode.connect_selected_notify(glib::clone!(
         #[strong]
