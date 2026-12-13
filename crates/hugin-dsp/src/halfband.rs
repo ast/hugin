@@ -1,7 +1,6 @@
-use crate::Stage;
 use crate::design::kaiser::{kaiser_beta, kaiser_lowpass, kaiser_taps};
 use crate::design::remez::equiripple_halfband;
-use std::ops::{Add, Mul};
+use crate::{Sample, Stage};
 
 /// Decimate-by-two with a half-band FIR.
 ///
@@ -16,9 +15,18 @@ pub struct HalfbandDecimator<T> {
     center: f32,
     /// Full filter length.
     len: usize,
-    /// Unconsumed history followed by new input.
-    scratch: Vec<T>,
+    /// Unconsumed history followed by new input, as two streams: every
+    /// second sample, counted from the first of the oldest window, and
+    /// those in between. The filter reads a run of neighbours in each.
+    even: Vec<T>,
+    odd: Vec<T>,
+    /// Whether the next input sample belongs to `odd`.
+    next_is_odd: bool,
 }
+
+/// Output samples worked on at a time, to stay within the nearest cache
+/// while each tap in turn is applied to all of them.
+const TILE: usize = 512;
 
 impl<T: Copy + Default> HalfbandDecimator<T> {
     /// Builds a decimator from a complete half-band impulse response.
@@ -45,7 +53,9 @@ impl<T: Copy + Default> HalfbandDecimator<T> {
             half,
             center: taps[center],
             len,
-            scratch: Vec::new(),
+            even: Vec::new(),
+            odd: Vec::new(),
+            next_is_odd: true,
         };
         decimator.clear();
         decimator
@@ -127,11 +137,26 @@ impl<T: Copy + Default> HalfbandDecimator<T> {
     }
 
     fn clear(&mut self) {
-        self.scratch.clear();
-        // Two input samples complete the first window, so the first output
-        // appears after the second sample, like a decimator that keeps every
-        // even-numbered output.
-        self.scratch.resize(self.len - 2, T::default());
+        // The history is `len - 2` samples of silence. Two input samples
+        // complete the first window, so the first output appears after the
+        // second sample, like a decimator that keeps every even-numbered
+        // output.
+        let odd = (self.len - 3) / 2;
+        self.even.clear();
+        self.even.resize(odd + 1, T::default());
+        self.odd.clear();
+        self.odd.resize(odd, T::default());
+        self.next_is_odd = true;
+    }
+}
+
+/// `acc[i] += (near[i] + far[i]) * tap`, for slices of one length.
+// Kept out of line: as a function of its own its slices are known not to
+// overlap, and only then is the loop done with vector instructions.
+#[inline(never)]
+fn accumulate(acc: &mut [f32], near: &[f32], far: &[f32], tap: f32) {
+    for ((y, &a), &b) in acc.iter_mut().zip(near).zip(far) {
+        *y += (a + b) * tap;
     }
 }
 
@@ -176,28 +201,54 @@ fn stopband_db(taps: &[f32], stop_edge: f64) -> f64 {
     20.0 * worst.max(1e-12).log10()
 }
 
-impl<T> Stage<T, T> for HalfbandDecimator<T>
-where
-    T: Copy + Default + Send + Add<Output = T> + Mul<f32, Output = T>,
-{
+impl<T: Sample> Stage<T, T> for HalfbandDecimator<T> {
     fn process(&mut self, input: &[T], out: &mut Vec<T>) {
-        self.scratch.extend_from_slice(input);
-        let len = self.len;
-        if self.scratch.len() < len {
+        let mut rest = input;
+        if self.next_is_odd
+            && let Some((&first, tail)) = rest.split_first()
+        {
+            self.odd.push(first);
+            self.next_is_odd = false;
+            rest = tail;
+        }
+        let (pairs, last) = rest.as_chunks::<2>();
+        self.even.extend(pairs.iter().map(|pair| pair[0]));
+        self.odd.extend(pairs.iter().map(|pair| pair[1]));
+        if let [last] = last {
+            self.even.push(*last);
+            self.next_is_odd = true;
+        }
+
+        // The taps that are not zero all fall on even samples, and the
+        // centre tap on an odd one: output `i` is
+        //   center * odd[i + k] + sum over j of half[j] * (even[i + j] + even[i + reach - j])
+        // Each term is a run of neighbouring samples over `i`, so a tap is
+        // applied to many outputs at a time with vector instructions.
+        let k = self.half.len() - 1;
+        let reach = 2 * k + 1;
+        let count = self.even.len().saturating_sub(reach);
+        if count == 0 {
             return;
         }
-        let count = (self.scratch.len() - len) / 2 + 1;
-        let center = (len - 1) / 2;
-        out.reserve(count);
-        for i in 0..count {
-            let w = &self.scratch[2 * i..2 * i + len];
-            let mut acc = w[center] * self.center;
-            for (j, &c) in self.half.iter().enumerate() {
-                acc = acc + (w[2 * j] + w[len - 1 - 2 * j]) * c;
-            }
-            out.push(acc);
+
+        let start = out.len();
+        out.extend_from_slice(&self.odd[k..k + count]);
+        for y in T::floats_mut(&mut out[start..]) {
+            *y *= self.center;
         }
-        self.scratch.drain(..2 * count);
+        let mut first = 0;
+        for tile in out[start..].chunks_mut(TILE) {
+            let len = tile.len();
+            let acc = T::floats_mut(tile);
+            for (j, &c) in self.half.iter().enumerate() {
+                let near = T::floats(&self.even[first + j..][..len]);
+                let far = T::floats(&self.even[first + reach - j..][..len]);
+                accumulate(acc, near, far, c);
+            }
+            first += len;
+        }
+        self.even.drain(..count);
+        self.odd.drain(..count);
     }
 
     fn reset(&mut self) {
@@ -320,5 +371,29 @@ mod tests {
     #[should_panic(expected = "4k + 3")]
     fn wrong_length_is_refused() {
         HalfbandDecimator::<f32>::new(&[0.25, 0.5, 0.25, 0.0, 0.0]);
+    }
+
+    /// Not a test: prints what the first stages of a `Ddc` cost. Run with
+    /// `cargo test --release -p hugin-dsp halfband::tests::timing -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn timing() {
+        let input = test_signal(4096);
+        for (name, transition) in [("first stage", 0.45), ("last stage", 0.1)] {
+            let mut decimator = HalfbandDecimator::<Complex32>::design(transition, 80.0);
+            let mut out = Vec::with_capacity(input.len());
+            let started = std::time::Instant::now();
+            const BLOCKS: usize = 2000;
+            for _ in 0..BLOCKS {
+                out.clear();
+                decimator.process(&input, &mut out);
+                std::hint::black_box(&out);
+            }
+            let ns = started.elapsed().as_nanos() as f64 / (BLOCKS * input.len()) as f64;
+            println!(
+                "{name}: {} taps, {ns:.2} ns per input sample",
+                decimator.len()
+            );
+        }
     }
 }

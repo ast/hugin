@@ -1,9 +1,8 @@
 use crate::Stage;
-use num_complex::{Complex32, Complex64};
+use num_complex::Complex32;
 use std::f64::consts::TAU;
 
-/// Samples between re-derivations of the running phasor from the phase
-/// accumulator; bounds the rounding error of the recurrence.
+/// Samples between re-derivations of the phasor from the phase accumulator.
 const RESEED_INTERVAL: usize = 256;
 
 const TWO_POW_64: f64 = 18_446_744_073_709_551_616.0;
@@ -11,16 +10,22 @@ const TWO_POW_64: f64 = 18_446_744_073_709_551_616.0;
 /// Frequency shifter: multiplies the input by `exp(j·2π·shift·n / rate)`.
 ///
 /// The phase lives in a 64-bit accumulator, so it never drifts and the
-/// frequency resolution is far below a millihertz at any sample rate. The
-/// per-sample phasor is advanced by a recurrence in `f64` and re-derived from
-/// the accumulator every `RESEED_INTERVAL` samples.
+/// frequency resolution is far below a millihertz at any sample rate. Every
+/// `RESEED_INTERVAL` samples the phasor is derived from the accumulator
+/// afresh; within that stretch it is that phasor turned by a table of the
+/// rotations of 0, 1, 2, … steps. No sample depends on the one before, so
+/// the multiplications are done with vector instructions.
 #[derive(Debug, Clone)]
 pub struct Mixer {
+    /// Phase of the next sample.
     phase: u64,
     step: u64,
-    rot: Complex64,
-    cur: Complex64,
-    until_reseed: usize,
+    /// The rotation of `k` steps, for every `k` below `RESEED_INTERVAL`.
+    table: Vec<Complex32>,
+    /// The phasor at the start of the current stretch.
+    base: Complex32,
+    /// Samples of the current stretch already produced.
+    pos: usize,
 }
 
 impl Mixer {
@@ -29,23 +34,26 @@ impl Mixer {
         Mixer {
             phase: 0,
             step,
-            rot: phasor(step),
-            cur: phasor(0),
-            until_reseed: RESEED_INTERVAL,
+            table: table(step),
+            base: phasor(0),
+            pos: 0,
         }
     }
 
     /// Changes the shift frequency. The phase is continuous, so retuning a
     /// live stream is click-free.
     pub fn set_shift(&mut self, shift_hz: f64, sample_rate: f64) {
-        self.step = step_for(shift_hz, sample_rate);
-        self.rot = phasor(self.step);
+        let step = step_for(shift_hz, sample_rate);
+        if step != self.step {
+            self.step = step;
+            self.table = table(step);
+        }
         self.reseed();
     }
 
     fn reseed(&mut self) {
-        self.cur = phasor(self.phase);
-        self.until_reseed = RESEED_INTERVAL;
+        self.base = phasor(self.phase);
+        self.pos = 0;
     }
 }
 
@@ -54,22 +62,18 @@ impl Stage<Complex32, Complex32> for Mixer {
         out.reserve(input.len());
         let mut rest = input;
         while !rest.is_empty() {
-            if self.until_reseed == 0 {
+            if self.pos == RESEED_INTERVAL {
                 self.reseed();
             }
-            let n = rest.len().min(self.until_reseed);
+            let n = rest.len().min(RESEED_INTERVAL - self.pos);
             let (head, tail) = rest.split_at(n);
 
-            let rot = self.rot;
-            let mut cur = self.cur;
-            for &x in head {
-                out.push(x * Complex32::new(cur.re as f32, cur.im as f32));
-                cur *= rot;
-            }
+            let base = self.base;
+            let turns = &self.table[self.pos..self.pos + n];
+            out.extend(head.iter().zip(turns).map(|(&x, &turn)| x * (base * turn)));
 
-            self.cur = cur;
+            self.pos += n;
             self.phase = self.phase.wrapping_add(self.step.wrapping_mul(n as u64));
-            self.until_reseed -= n;
             rest = tail;
         }
     }
@@ -87,14 +91,22 @@ fn step_for(shift_hz: f64, sample_rate: f64) -> u64 {
     (turns * TWO_POW_64) as u64
 }
 
-fn phasor(phase: u64) -> Complex64 {
+fn phasor(phase: u64) -> Complex32 {
     let angle = phase as f64 * (TAU / TWO_POW_64);
-    Complex64::new(angle.cos(), angle.sin())
+    Complex32::new(angle.cos() as f32, angle.sin() as f32)
+}
+
+/// The rotations of 0, 1, 2, … steps.
+fn table(step: u64) -> Vec<Complex32> {
+    (0..RESEED_INTERVAL as u64)
+        .map(|k| phasor(step.wrapping_mul(k)))
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use num_complex::Complex64;
 
     const ONE: Complex32 = Complex32::new(1.0, 0.0);
 
@@ -167,5 +179,24 @@ mod tests {
             );
             assert!((out[n].norm() - 1.0).abs() < 1e-6);
         }
+    }
+
+    /// Not a test: prints what the mixer costs. Run with
+    /// `cargo test --release -p hugin-dsp mixer::tests::timing -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn timing() {
+        let input = vec![ONE; 4096];
+        let mut mixer = Mixer::new(123_456.789, 768_000.0);
+        let mut out = Vec::with_capacity(input.len());
+        let started = std::time::Instant::now();
+        const BLOCKS: usize = 5000;
+        for _ in 0..BLOCKS {
+            out.clear();
+            mixer.process(&input, &mut out);
+            std::hint::black_box(&out);
+        }
+        let ns = started.elapsed().as_nanos() as f64 / (BLOCKS * input.len()) as f64;
+        println!("mixer: {ns:.2} ns per sample");
     }
 }

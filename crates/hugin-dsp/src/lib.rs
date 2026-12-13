@@ -8,6 +8,7 @@ pub mod halfband;
 pub mod interpolator;
 pub mod mixer;
 pub mod resampler;
+pub mod sample;
 pub mod spectrum;
 pub mod stage;
 #[cfg(test)]
@@ -21,4 +22,5 @@ pub use halfband::HalfbandDecimator;
 pub use interpolator::Interpolator;
 pub use mixer::Mixer;
 pub use resampler::Resampler;
+pub use sample::Sample;
 pub use stage::Stage;

@@ -1,3 +1,4 @@
+use crate::Sample;
 use num_complex::Complex32;
 
 /// Sums kept side by side in the dot products, so that the compiler can do
@@ -93,10 +94,7 @@ impl Kernel {
     #[inline]
     pub(super) fn dot(&self, window: &[Complex32]) -> Complex32 {
         debug_assert_eq!(window.len(), self.taps);
-        // SAFETY: `Complex32` is `repr(C)` with two `f32` fields, so a
-        // slice of them is a slice of twice as many `f32`.
-        let samples =
-            unsafe { std::slice::from_raw_parts(window.as_ptr() as *const f32, window.len() * 2) };
+        let samples = Sample::floats(window);
         let sums = |coeffs: &[f32]| {
             #[cfg(target_arch = "x86_64")]
             if self.avx2 {
