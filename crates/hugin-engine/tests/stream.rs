@@ -47,6 +47,9 @@ fn frames_carry_samples_and_tuning() {
     // 10000 samples do not fill a whole number of blocks.
     let samples: Vec<Complex32> = (0..10_000).map(|i| Complex32::new(i as f32, 0.0)).collect();
     rig.sink.push(&samples, 0);
+    // The rest waits for more to fill its block, until the stream ends.
+    assert_eq!(tap.receiver().len(), 2);
+    rig.sink.event(SourceEvent::EndOfStream);
 
     let frames: Vec<_> = tap.receiver().try_iter().collect();
     assert_eq!(

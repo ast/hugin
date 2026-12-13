@@ -21,3 +21,6 @@ hugin-dev-sim.workspace = true
 hugin-engine.workspace = true
 hugin-plugins.workspace = true
 tempfile.workspace = true
+
+[lints]
+workspace = true

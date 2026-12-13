@@ -215,8 +215,10 @@ mod tests {
         // One filter doing the same would need a transition band from the
         // edge of the usable band to its mirror image, 2400 Hz wide at the
         // input rate, and be run once per output sample.
-        let single_taps = crate::design::fred_harris_taps(80.0, 2400.0, 768_000.0);
-        let single = single_taps as f64 * OUT_RATE;
+        // harris' rule of thumb for 80 dB: attenuation / 22 taps for each
+        // time the transition band fits in the sample rate.
+        let single_taps = (80.0 / 22.0 * 768_000.0 / 2400.0_f64).round();
+        let single = single_taps * OUT_RATE;
         assert!(
             ddc.mads() < single / 3.0,
             "{} multiplications per second, against {single} for one stage",

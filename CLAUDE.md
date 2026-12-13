@@ -11,6 +11,7 @@ system libraries (gtk4, libairspyhf, alsa, opus). The GTK client does not
 build outside it.
 
     cargo test --workspace
+    cargo clippy --workspace --all-targets        # kept free of warnings
     cargo run -p hugind -- --device sim       # engine with the simulated receiver
     cargo run -p hugind -- --device airspyhf  # engine with an Airspy HF+
     cargo run -p hugin-gtk                    # spectrum, waterfall, click to tune, audio
@@ -22,6 +23,11 @@ Hardware tests are ignored by default:
 other program (including a running `hugind`) has open.
 
 Outside direnv: `nix develop -c cargo test --workspace`.
+
+`scripts/profile.sh [SECONDS]` profiles a release engine under a typical load
+(simulator, four channels with listeners, a spectrum viewer) with perf and
+writes what each thread spends its time on to `target/profile/report.txt`.
+The lints every crate takes are in `[workspace.lints]`.
 
 To check the GUI without putting a window on the desktop,
 `scripts/gui-screenshot.sh out.png [hugin-gtk args]` runs engine, simulator
@@ -87,7 +93,7 @@ without more.
 
 - `hugin-types` — ids, `StreamTime`, parameter descriptions, plugin events. serde only.
 - `hugin-proto` — wire protocol: preamble, framing codec, control messages.
-- `hugin-buf` — `SharedBufferPool` (pooled, refcounted buffers) and `Doublemap` (unused so far).
+- `hugin-buf` — `SharedBufferPool` (pooled, refcounted buffers) and `Doublemap` (a double-mapped ring, used by the spectrum's `Windower`).
 - `hugin-dsp` — filters, mixer, half-band decimator, resampler, `Ddc`, FFT `Analyzer`.
   Block stages implement `Stage` (slice in, append to `Vec` out). Filter design
   is in `design/`: Kaiser windows, and equiripple (Remez) for the half-bands.

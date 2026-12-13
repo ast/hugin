@@ -27,6 +27,8 @@
           pkgs.rustfmt
           pkgs.rust-analyzer
           pkgs.pkg-config
+          # For scripts/profile.sh.
+          pkgs.perf
         ];
 
         buildInputs = [

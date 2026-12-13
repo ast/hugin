@@ -23,7 +23,10 @@ pub enum UiEvent {
     Disconnected(String),
 }
 
-/// Media frames the interface may have waiting before new ones are dropped.
+/// Events the interface may have waiting before new spectrum rows are
+/// dropped. Control messages are queued regardless: the queue has no bound,
+/// so that the network thread, which also plays the audio, never waits for
+/// the interface.
 const UI_BACKLOG: usize = 64;
 
 /// Where the network thread sends the audio it receives.
@@ -44,7 +47,7 @@ pub fn spawn(
     async_channel::Receiver<UiEvent>,
 ) {
     let (to_engine, mut outgoing) = mpsc::unbounded_channel::<ClientMsg>();
-    let (to_ui, ui_events) = async_channel::bounded(UI_BACKLOG);
+    let (to_ui, ui_events) = async_channel::unbounded();
 
     std::thread::Builder::new()
         .name("hugin-net".into())
@@ -63,7 +66,7 @@ pub fn spawn(
                 let (mut client, welcome) = Client::connect(&endpoint, "hugin-gtk")
                     .await
                     .map_err(|err| err.to_string())?;
-                let _ = to_ui.send(UiEvent::Connected(Box::new(welcome))).await;
+                let _ = to_ui.try_send(UiEvent::Connected(Box::new(welcome)));
 
                 loop {
                     tokio::select! {
@@ -75,16 +78,20 @@ pub fn spawn(
                         event = client.recv() => match event.map_err(|err| err.to_string())? {
                             None => return Err("the engine closed the connection".to_string()),
                             Some(ServerEvent::Msg(msg)) => {
-                                // Control messages are never dropped.
-                                if to_ui.send(UiEvent::Msg(msg)).await.is_err() {
+                                // Control messages are never dropped, and
+                                // never waited for: an error means the
+                                // interface is gone.
+                                if to_ui.try_send(UiEvent::Msg(msg)).is_err() {
                                     return Ok(());
                                 }
                             }
                             Some(ServerEvent::Media(header, payload)) => match header.kind {
                                 MediaKind::Spectrum => {
-                                    if let Ok(frame) = SpectrumFrame::decode(payload) {
-                                        // A busy interface skips frames
-                                        // rather than fall behind.
+                                    // A busy interface skips frames
+                                    // rather than fall behind.
+                                    if to_ui.len() < UI_BACKLOG
+                                        && let Ok(frame) = SpectrumFrame::decode(payload)
+                                    {
                                         let _ = to_ui.try_send(UiEvent::Spectrum(header, frame));
                                     }
                                 }
@@ -103,7 +110,7 @@ pub fn spawn(
                 }
             });
             if let Err(reason) = ended {
-                let _ = to_ui.send_blocking(UiEvent::Disconnected(reason));
+                let _ = to_ui.try_send(UiEvent::Disconnected(reason));
             }
         })
         .expect("could not start the network thread");

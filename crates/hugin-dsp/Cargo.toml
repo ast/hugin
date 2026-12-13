@@ -11,3 +11,6 @@ thiserror.workspace = true
 
 [dev-dependencies]
 hugin-testsig.workspace = true
+
+[lints]
+workspace = true

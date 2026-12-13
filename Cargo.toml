@@ -21,7 +21,6 @@ hugin-dev-airspyhf = { path = "crates/hugin-dev-airspyhf" }
 hugin-plugin-api = { path = "crates/hugin-plugin-api" }
 hugin-demod = { path = "crates/hugin-demod" }
 hugin-plugins = { path = "crates/hugin-plugins" }
-hugin-mcp = { path = "crates/hugin-mcp" }
 
 anyhow = "1"
 arc-swap = "1"
@@ -54,6 +53,12 @@ tokio-util = { version = "0.7", features = ["codec"] }
 toml = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+# Every crate takes these with `[lints] workspace = true`.
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+dbg_macro = "warn"
+todo = "warn"
 
 [profile.dev]
 opt-level = 1

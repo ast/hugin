@@ -16,7 +16,7 @@ use hugin_proto::{
 use hugin_types::{ChannelId, ClientId, DeviceArgs, ParamValue};
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tokio::sync::{broadcast, mpsc};
 use tracing::{debug, info, warn};
 
@@ -30,13 +30,28 @@ pub(crate) const ROW_BACKLOG: usize = 4;
 /// Audio packets (20 ms each) a connection may fall behind by.
 const AUDIO_BACKLOG: usize = 32;
 
-/// Frames the spectrum thread may have waiting.
-const SPECTRUM_QUEUE: usize = 4;
+/// How much of the stream the spectrum thread may have waiting. One frame
+/// too many restarts its window, which then takes a whole FFT length to fill
+/// again, so this is generous: it has to cover the longest transform and a
+/// thread that is not scheduled for a while.
+const SPECTRUM_QUEUE_S: f64 = 0.25;
+
+/// How often a running stream is checked for a receiver that went silent.
+const WATCHDOG_PERIOD: Duration = Duration::from_millis(500);
+
+/// A real-time receiver that delivers nothing for this long is taken to be
+/// gone.
+const STALL_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Frames a channel thread may have waiting: about 100 ms.
 const CHANNEL_QUEUE: usize = 20;
 
 const MAX_CHANNELS: usize = 8;
+
+/// Frames the spectrum thread may have waiting: `SPECTRUM_QUEUE_S` of them.
+fn spectrum_queue(sample_rate: f64, block_len: usize) -> usize {
+    ((SPECTRUM_QUEUE_S * sample_rate / block_len as f64).ceil() as usize).max(8)
+}
 
 struct ClientEntry {
     name: String,
@@ -88,6 +103,7 @@ impl Controller {
     }
 
     pub(crate) fn run(mut self) {
+        let watchdog = crossbeam_channel::tick(WATCHDOG_PERIOD);
         loop {
             let source_events = self
                 .stream()
@@ -105,6 +121,7 @@ impl Controller {
                         .unwrap_or_else(|_| SourceEvent::DeviceGone("the stream ended".into()));
                     self.on_source_event(event);
                 }
+                recv(watchdog) -> _ => self.check_stream(),
             }
         }
         // Stop the receiver before the rest of the engine goes away.
@@ -177,16 +194,49 @@ impl Controller {
                 let result = self.apply(Some(client), cmd);
                 self.send_direct(client, ServerMsg::CmdResult { req, result });
             }
-            // Subscriptions are served by the connection itself.
+            // Subscriptions and pings are served by the connection itself.
             ClientMsg::Subscribe { .. }
             | ClientMsg::UpdateSub { .. }
             | ClientMsg::Unsubscribe { .. }
-            | ClientMsg::Report(_) => {}
-            ClientMsg::Ping(value) => self.send_direct(client, ServerMsg::Pong(value)),
+            | ClientMsg::Report(_)
+            | ClientMsg::Ping(_) => {}
             ClientMsg::Stats { req } => {
                 let stats = Box::new(self.stats());
                 self.send_direct(client, ServerMsg::Stats { req, stats });
             }
+        }
+    }
+
+    /// Notices a receiver that stopped without saying so: one that was
+    /// unplugged, or whose backend gave up.
+    fn check_stream(&mut self) {
+        let Some(device) = self.device.as_mut() else {
+            return;
+        };
+        let Some(stream) = device.stream.as_mut() else {
+            return;
+        };
+        // What the backend reported itself is handled first, by `run`.
+        if !stream.events.is_empty() {
+            return;
+        }
+        let seen = stream.state.delivered_samples() + stream.state.lost_samples();
+        let reason = if !device.receiver.is_streaming() {
+            Some("the receiver stopped streaming".to_string())
+        } else if seen != stream.seen_samples || stream.flow != FlowMode::Realtime {
+            stream.seen_samples = seen;
+            stream.seen_at = Instant::now();
+            None
+        } else if stream.seen_at.elapsed() >= STALL_TIMEOUT {
+            Some(format!(
+                "no samples for {} s",
+                stream.seen_at.elapsed().as_secs()
+            ))
+        } else {
+            None
+        };
+        if let Some(reason) = reason {
+            self.on_source_event(SourceEvent::DeviceGone(reason));
         }
     }
 
@@ -233,15 +283,27 @@ impl Controller {
                 Ok(())
             }
             Command::SetSampleRate(hz) => {
-                // The whole stream depends on the rate, so it is rebuilt.
-                let was_streaming = self.device_mut()?.stream.is_some();
-                self.stop_stream();
-                let result = self.device_mut()?.receiver.set_sample_rate(hz).map(|_| ());
-                if was_streaming {
-                    self.start_stream()?;
+                // Refused before the stream is touched, if it can be told.
+                let device = self.device_mut()?;
+                if !device.receiver.capabilities().sample_rates.contains(&hz) {
+                    return Err(format!("the receiver has no sample rate {hz} Hz"));
                 }
+                if device.receiver.sample_rate() == hz {
+                    return Ok(());
+                }
+                // The whole stream depends on the rate, so it is rebuilt.
+                let was_streaming = device.stream.is_some();
+                self.stop_stream();
+                let set = self.device_mut()?.receiver.set_sample_rate(hz);
+                let restarted = if was_streaming {
+                    self.start_stream()
+                } else {
+                    Ok(())
+                };
+                // Whatever happened, clients are told how things now stand.
                 self.commit_device(origin);
-                result.map_err(|err| err.to_string())
+                set.map_err(|err| err.to_string())?;
+                restarted
             }
             Command::SetDeviceParam { id, value } => {
                 let device = self.device_mut()?;
@@ -258,7 +320,11 @@ impl Controller {
                 // A running spectrum thread is replaced by one with the new
                 // settings; the stream itself is undisturbed.
                 if let Some(stream) = self.device.as_mut().and_then(|d| d.stream.as_mut()) {
-                    let tap = stream.fan_out.add_tap(SPECTRUM_QUEUE);
+                    let queue = spectrum_queue(
+                        stream.state.sample_rate(),
+                        stream.fan_out.pool().buffer_len(),
+                    );
+                    let tap = stream.fan_out.add_tap(queue);
                     stream.spectrum = SpectrumWorker::spawn(tap, config, self.rows.clone());
                 }
                 Ok(())
@@ -290,6 +356,10 @@ impl Controller {
                     .demod(&demod_id)
                     .ok_or_else(|| format!("unknown demodulator '{demod_id}'"))?;
                 let entry = &mut self.channels[index];
+                // The mode it already has: nothing to start afresh.
+                if entry.demod_id == demod_id {
+                    return Ok(());
+                }
                 entry.demod = (registered.create)();
                 entry.demod_id = demod_id;
                 entry.channel_rate = registered.info.channel_rate;
@@ -535,8 +605,11 @@ impl Controller {
         let fan_out = FanOut::new(block_len);
         let state = Arc::new(SourceState::new(device.receiver.center(), rate));
         let (event_tx, events) = crossbeam_channel::unbounded();
-        let spectrum =
-            SpectrumWorker::spawn(fan_out.add_tap(SPECTRUM_QUEUE), spectrum_config, rows);
+        let spectrum = SpectrumWorker::spawn(
+            fan_out.add_tap(spectrum_queue(rate, block_len)),
+            spectrum_config,
+            rows,
+        );
         let sink = EngineSink::new(Arc::clone(&fan_out), Arc::clone(&state), flow, event_tx);
 
         // Everything that consumes is in place before the first sample.
@@ -545,6 +618,9 @@ impl Controller {
             state,
             events,
             spectrum,
+            flow,
+            seen_samples: 0,
+            seen_at: Instant::now(),
         });
         for index in 0..self.channels.len() {
             self.start_worker(index);
@@ -580,7 +656,9 @@ impl Controller {
         for entry in &mut self.channels {
             entry.worker = None;
         }
-        drop(stream.spectrum);
+        // The stream is closed, so this ends when the queue is empty: what
+        // the receiver delivered is shown to the last sample.
+        stream.spectrum.finish();
     }
 
     /// Broadcasts the device as it now is, and every channel whose status

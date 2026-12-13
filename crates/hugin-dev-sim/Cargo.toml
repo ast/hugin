@@ -12,3 +12,6 @@ num-complex.workspace = true
 
 [dev-dependencies]
 hugin-buf.workspace = true
+
+[lints]
+workspace = true

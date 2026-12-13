@@ -1,5 +1,5 @@
 use crate::ffi;
-use hugin_device::{Capabilities, DeviceError, IqSink, Receiver};
+use hugin_device::{Capabilities, DeviceError, IqSink, Receiver, SourceEvent};
 use hugin_types::{DeviceArgs, ParamDesc, ParamFlags, ParamKind, ParamValue};
 use num_complex::Complex32;
 use std::ffi::{c_int, c_void};
@@ -29,23 +29,37 @@ struct CallbackContext {
 
 /// Called by libairspyhf on its USB thread for every block of samples.
 unsafe extern "C" fn on_samples(transfer: *mut ffi::Transfer) -> c_int {
+    // SAFETY: libairspyhf passes a valid transfer whose `ctx` is the pointer
+    // given to `airspyhf_start`, which stays alive until after
+    // `airspyhf_stop` has joined this thread.
+    let (transfer, context) =
+        unsafe { (&*transfer, &mut *((*transfer).ctx as *mut CallbackContext)) };
+    if transfer.samples.is_null() || transfer.sample_count <= 0 {
+        return 0;
+    }
     // A panic must not unwind into C; stop the stream instead.
     let outcome = catch_unwind(AssertUnwindSafe(|| {
-        // SAFETY: libairspyhf passes a valid transfer whose `ctx` is the
-        // pointer given to `airspyhf_start`, which stays alive until after
-        // `airspyhf_stop` has joined this thread. `samples` points to
-        // `sample_count` pairs of floats, the layout of `Complex32`.
-        unsafe {
-            let transfer = &*transfer;
-            let context = &mut *(transfer.ctx as *mut CallbackContext);
-            let samples = std::slice::from_raw_parts(
+        // SAFETY: `samples` is not null and points to `sample_count` pairs
+        // of floats, the layout of `Complex32`.
+        let samples = unsafe {
+            std::slice::from_raw_parts(
                 transfer.samples as *const Complex32,
-                transfer.sample_count.max(0) as usize,
-            );
-            context.sink.push(samples, transfer.dropped_samples);
-        }
+                transfer.sample_count as usize,
+            )
+        };
+        context.sink.push(samples, transfer.dropped_samples);
     }));
-    if outcome.is_ok() { 0 } else { -1 }
+    if outcome.is_ok() {
+        return 0;
+    }
+    // Returning an error ends the stream; the engine is told why, if the
+    // sink is still able to.
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        context.sink.event(SourceEvent::DeviceGone(
+            "the Airspy HF+ sample handler failed".into(),
+        ));
+    }));
+    -1
 }
 
 /// One open Airspy HF+.

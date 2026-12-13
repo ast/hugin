@@ -48,6 +48,15 @@ impl SpectrumWorker {
         }
     }
 
+    /// Lets the thread work through what is queued for it and end, once
+    /// the stream has been closed. Dropping the handle instead stops it at
+    /// once.
+    pub(crate) fn finish(mut self) {
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+
     /// What the thread costs.
     pub(crate) fn meter(&self) -> &WorkerMeter {
         &self.meter

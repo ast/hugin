@@ -180,18 +180,17 @@ async fn device_lifecycle_is_broadcast() {
         .unwrap();
     let retimed = next_device_state(&mut watcher).await.unwrap();
     assert_eq!((retimed.sample_rate, retimed.streaming), (192_000.0, true));
+    // A rate it does not have is refused with the stream left alone: the
+    // next thing the watcher hears of is the stop.
     assert!(
         command(&mut controller, Command::SetSampleRate(1.0))
             .await
             .is_err()
     );
-    assert_eq!(
-        next_device_state(&mut watcher).await.unwrap().sample_rate,
-        192_000.0
-    );
 
     command(&mut controller, Command::StopStream).await.unwrap();
-    assert!(!next_device_state(&mut watcher).await.unwrap().streaming);
+    let stopped = next_device_state(&mut watcher).await.unwrap();
+    assert_eq!((stopped.sample_rate, stopped.streaming), (192_000.0, false));
 
     command(&mut controller, Command::CloseDevice)
         .await

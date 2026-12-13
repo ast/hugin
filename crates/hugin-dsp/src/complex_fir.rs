@@ -1,12 +1,15 @@
+mod kernel;
+
 use crate::Stage;
+use kernel::Kernel;
 use num_complex::Complex32;
 
 /// A change of taps in progress: the output moves gradually from the old
 /// taps to the new ones.
 #[derive(Debug, Clone)]
 struct Fade {
-    /// The taps being left, last tap first.
-    from: Vec<Complex32>,
+    /// The taps being left.
+    from: Kernel,
     /// Output samples produced since the change.
     done: usize,
     /// Output samples the change takes.
@@ -28,23 +31,14 @@ impl Fade {
 /// [`ComplexFir::set_taps`].
 #[derive(Debug, Clone)]
 pub struct ComplexFir {
-    /// Impulse response, last tap first, to line up with a window of
-    /// samples that has the oldest first.
-    reversed: Vec<Complex32>,
+    /// The impulse response in use.
+    kernel: Kernel,
     /// Unconsumed history followed by new input.
     scratch: Vec<Complex32>,
     fade: Option<Fade>,
     /// Taps asked for while a fade was running, with the length of their
     /// fade; used when that fade ends.
-    queued: Option<(Vec<Complex32>, usize)>,
-}
-
-fn dot(reversed: &[Complex32], window: &[Complex32]) -> Complex32 {
-    let mut acc = Complex32::default();
-    for (&h, &x) in reversed.iter().zip(window) {
-        acc += h * x;
-    }
-    acc
+    queued: Option<(Kernel, usize)>,
 }
 
 impl ComplexFir {
@@ -54,7 +48,7 @@ impl ComplexFir {
         taps.reverse();
         let scratch = vec![Complex32::default(); taps.len() - 1];
         ComplexFir {
-            reversed: taps,
+            kernel: Kernel::new(&taps),
             scratch,
             fade: None,
             queued: None,
@@ -62,7 +56,7 @@ impl ComplexFir {
     }
 
     pub fn len(&self) -> usize {
-        self.reversed.len()
+        self.kernel.len()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -82,18 +76,19 @@ impl ComplexFir {
     pub fn set_taps(&mut self, mut taps: Vec<Complex32>, fade: usize) {
         assert!(!taps.is_empty(), "a filter needs at least one tap");
         taps.reverse();
+        let kernel = Kernel::new(&taps);
         if self.fade.is_some() {
-            self.queued = Some((taps, fade));
+            self.queued = Some((kernel, fade));
         } else {
-            self.begin(taps, fade);
+            self.begin(kernel, fade);
         }
     }
 
-    /// Starts using `reversed`. Only between blocks, when `scratch` holds
+    /// Starts using `kernel`. Only between blocks, when `scratch` holds
     /// history alone.
-    fn begin(&mut self, reversed: Vec<Complex32>, fade: usize) {
-        let from = std::mem::replace(&mut self.reversed, reversed);
-        if fade > 0 && from != self.reversed {
+    fn begin(&mut self, kernel: Kernel, fade: usize) {
+        let from = std::mem::replace(&mut self.kernel, kernel);
+        if fade > 0 && from != self.kernel {
             self.fade = Some(Fade {
                 from,
                 done: 0,
@@ -106,7 +101,7 @@ impl ComplexFir {
     /// Samples of history the taps in use need.
     fn history(&self) -> usize {
         let fading = self.fade.as_ref().map_or(0, |fade| fade.from.len());
-        self.reversed.len().max(fading) - 1
+        self.kernel.len().max(fading) - 1
     }
 
     /// Makes `scratch`, holding history alone, as long as the taps in use
@@ -138,15 +133,12 @@ impl Stage<Complex32, Complex32> for ComplexFir {
         for i in 0..input.len() {
             // One past the newest sample this output sees.
             let end = history + i + 1;
-            let new = dot(
-                &self.reversed,
-                &self.scratch[end - self.reversed.len()..end],
-            );
+            let new = self.kernel.dot(&self.scratch[end - self.kernel.len()..end]);
             let Some(fade) = &mut self.fade else {
                 out.push(new);
                 continue;
             };
-            let old = dot(&fade.from, &self.scratch[end - fade.from.len()..end]);
+            let old = fade.from.dot(&self.scratch[end - fade.from.len()..end]);
             let weight = fade.weight();
             out.push(old * (1.0 - weight) + new * weight);
             fade.done += 1;
@@ -161,16 +153,16 @@ impl Stage<Complex32, Complex32> for ComplexFir {
     fn reset(&mut self) {
         // With no history there is nothing to fade from.
         self.fade = None;
-        if let Some((taps, _)) = self.queued.take() {
-            self.reversed = taps;
+        if let Some((kernel, _)) = self.queued.take() {
+            self.kernel = kernel;
         }
         self.scratch.clear();
         self.scratch
-            .resize(self.reversed.len() - 1, Complex32::default());
+            .resize(self.kernel.len() - 1, Complex32::default());
     }
 
     fn delay(&self) -> f64 {
-        (self.reversed.len() - 1) as f64 / 2.0
+        (self.kernel.len() - 1) as f64 / 2.0
     }
 }
 

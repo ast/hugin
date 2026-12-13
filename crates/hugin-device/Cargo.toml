@@ -9,3 +9,6 @@ hugin-types.workspace = true
 hugin-buf.workspace = true
 num-complex.workspace = true
 thiserror.workspace = true
+
+[lints]
+workspace = true

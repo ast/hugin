@@ -9,7 +9,6 @@ publish.workspace = true
 playback = ["dep:cpal", "dep:opus"]
 
 [dependencies]
-hugin-types.workspace = true
 hugin-proto.workspace = true
 bytes.workspace = true
 futures-util.workspace = true
@@ -21,3 +20,6 @@ opus = { workspace = true, optional = true }
 
 [dev-dependencies]
 tempfile.workspace = true
+
+[lints]
+workspace = true

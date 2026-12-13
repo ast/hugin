@@ -8,3 +8,6 @@ publish.workspace = true
 hugin-types.workspace = true
 num-complex.workspace = true
 thiserror.workspace = true
+
+[lints]
+workspace = true

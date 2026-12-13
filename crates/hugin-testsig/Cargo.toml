@@ -7,3 +7,6 @@ publish.workspace = true
 [dependencies]
 fastrand.workspace = true
 num-complex.workspace = true
+
+[lints]
+workspace = true

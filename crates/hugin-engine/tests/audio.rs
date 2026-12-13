@@ -483,6 +483,61 @@ async fn bad_channel_requests_are_refused() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn choosing_the_mode_it_has_leaves_a_channel_as_it_is() {
+    let engine = start_engine();
+    let (mut client, _) = Client::connect(&engine.endpoint, "listener").await.unwrap();
+    start_sim(&mut client).await;
+    let channel = create_channel(&mut client, 7_200_000.0, "am").await;
+    let narrowed = ok(
+        &mut client,
+        Command::SetChannelParam {
+            channel: channel.id,
+            id: "bandwidth".into(),
+            value: ParamValue::Float(5000.0),
+        },
+    )
+    .await;
+    assert_ne!(narrowed[0].params, channel.params);
+
+    // Nothing changes, so nothing is broadcast, and the setting stays.
+    let same = Command::SetChannelDemod(channel.id, "hugin.demod.am".into());
+    assert!(ok(&mut client, same).await.is_empty());
+    let (_late, welcome) = Client::connect(&engine.endpoint, "late").await.unwrap();
+    assert_eq!(welcome.snapshot.channels[0].params, narrowed[0].params);
+
+    // Another mode does start afresh.
+    let other = Command::SetChannelDemod(channel.id, "hugin.demod.usb".into());
+    assert_eq!(ok(&mut client, other).await[0].demod, "hugin.demod.usb");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sample_rate_the_receiver_lacks_leaves_the_stream_running() {
+    let engine = start_engine();
+    let (mut client, _) = Client::connect(&engine.endpoint, "listener").await.unwrap();
+    start_sim(&mut client).await;
+    let channel = create_channel(&mut client, 7_200_000.0, "am").await;
+    subscribe(&mut client, 1, channel.id, AudioCodec::Pcm16)
+        .await
+        .unwrap();
+    frames(&mut client, 1, 3).await;
+
+    let (result, changed) = command(&mut client, Command::SetSampleRate(123_456.0)).await;
+    assert!(result.unwrap_err().contains("no sample rate"));
+    assert!(changed.is_empty());
+    // The audio goes on without a new start.
+    let after = frames(&mut client, 1, 5).await;
+    for (header, _) in &after {
+        assert_eq!(header.flags & MediaHeader::FLAG_DISCONTINUITY, 0);
+    }
+
+    // A rate it has restarts the stream at that rate.
+    ok(&mut client, Command::SetSampleRate(384_000.0)).await;
+    let (_late, welcome) = Client::connect(&engine.endpoint, "late").await.unwrap();
+    let device = welcome.snapshot.device.unwrap();
+    assert_eq!((device.sample_rate, device.streaming), (384_000.0, true));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn removing_a_channel_ends_its_audio() {
     let engine = start_engine();
     let (mut client, _) = Client::connect(&engine.endpoint, "listener").await.unwrap();

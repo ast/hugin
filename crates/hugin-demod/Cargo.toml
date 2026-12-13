@@ -9,3 +9,6 @@ hugin-dsp.workspace = true
 hugin-plugin-api.workspace = true
 hugin-types.workspace = true
 num-complex.workspace = true
+
+[lints]
+workspace = true

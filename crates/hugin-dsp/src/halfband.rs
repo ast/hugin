@@ -213,7 +213,6 @@ where
 mod tests {
     use super::*;
     use crate::fir::kernels::HB_35;
-    use crate::{Decimator, FirDecimator};
     use num_complex::Complex32;
     use std::f64::consts::TAU;
 
@@ -230,10 +229,17 @@ mod tests {
     fn matches_the_per_sample_reference() {
         let input = test_signal(4001);
 
-        let mut reference = FirDecimator::<Complex32, 35, 2>::new(HB_35);
-        let expected: Vec<Complex32> = input
-            .iter()
-            .filter_map(|&x| reference.decimate(x))
+        // The convolution as it is written down, at every second sample.
+        let expected: Vec<Complex32> = (1..input.len())
+            .step_by(2)
+            .map(|n| {
+                HB_35
+                    .iter()
+                    .enumerate()
+                    .take(n + 1)
+                    .map(|(k, &h)| input[n - k] * h)
+                    .sum()
+            })
             .collect();
 
         let mut out = Vec::new();
