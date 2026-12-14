@@ -23,6 +23,7 @@ hugin-demod = { path = "crates/hugin-demod" }
 hugin-plugins = { path = "crates/hugin-plugins" }
 hugin-bandplan = { path = "crates/hugin-bandplan" }
 hugin-data = { path = "crates/hugin-data" }
+hugin-prop = { path = "crates/hugin-prop" }
 
 anyhow = "1"
 arc-swap = "1"
@@ -53,8 +54,9 @@ thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "macros", "sync", "signal", "time"] }
 tokio-util = { version = "0.7", features = ["codec"] }
 toml = "1"
-# Plain HTTP only: what is fetched so far is not offered over TLS.
-ureq = { version = "3", default-features = false }
+# With TLS (rustls, with its own root certificates) for NOAA; EiBi is
+# only offered over plain HTTP.
+ureq = { version = "3", default-features = false, features = ["rustls"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 

@@ -1,9 +1,10 @@
 //! Command-line client for the Hugin engine: debugging, scripting and tests.
 
 mod bandplan;
+mod conditions;
 mod data;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use bandplan::BandplanAction;
 use clap::{Parser, Subcommand};
 use data::DataAction;
@@ -13,7 +14,7 @@ use hugin_proto::{
     AudioCodec, ChannelConfig, ChannelState, ClientMsg, Command, Endpoint, EngineStats, MediaKind,
     ServerMsg, SpectrumConfig, SpectrumFrame, SpectrumSource, StateChange, StreamSpec, Traces,
 };
-use hugin_types::{ChannelId, DeviceArgs, FilterPreset, ParamValue};
+use hugin_types::{ChannelId, DeviceArgs, FilterPreset, Location, ParamValue};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -126,6 +127,23 @@ enum Action {
         region: u8,
         #[command(subcommand)]
         action: BandplanAction,
+    },
+    /// Show or set where the receiver's antenna is. Without PLACE, prints
+    /// it. PLACE is LATITUDE,LONGITUDE in degrees (57.71,11.97) or a
+    /// Maidenhead locator (JO57xr); `none` forgets it.
+    Location {
+        #[arg(allow_hyphen_values = true)]
+        place: Option<String>,
+    },
+    /// The sun, the space weather and a rough guess at which bands carry,
+    /// at the receiver's location.
+    Conditions {
+        /// Use this place instead of asking the engine for the receiver's.
+        #[arg(long, value_name = "PLACE", allow_hyphen_values = true)]
+        location: Option<Location>,
+        /// ITU region whose bands are rated.
+        #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u8).range(1..=3))]
+        region: u8,
     },
     /// Fetch what Hugin knows from elsewhere: the season's broadcast
     /// schedules. Needs no engine.
@@ -257,6 +275,14 @@ async fn main() -> Result<()> {
     match args.action {
         Action::Bandplan { region, action } => return bandplan::run(region, action),
         Action::Data { action } => return data::run(action),
+        // With a place given there is nothing to ask an engine.
+        Action::Conditions {
+            location: Some(place),
+            region,
+        } => {
+            conditions::run(place, region);
+            return Ok(());
+        }
         _ => {}
     }
     let endpoint = args.connect.unwrap_or_else(Endpoint::default_unix);
@@ -332,6 +358,28 @@ async fn main() -> Result<()> {
         Action::Start => run_command(&mut client, Command::StartStream).await?,
         Action::Stop => run_command(&mut client, Command::StopStream).await?,
         Action::Center { hz } => run_command(&mut client, Command::SetCenter(hz)).await?,
+        Action::Location { place: None } => match welcome.snapshot.location {
+            Some(place) => println!("{place}"),
+            None => println!("not set: hugin-ctl location 57.71,11.97, or hugind --location"),
+        },
+        Action::Location { place: Some(place) } => {
+            let place = match place.as_str() {
+                "none" => None,
+                place => Some(
+                    place
+                        .parse::<Location>()
+                        .map_err(|reason| anyhow!(reason))?,
+                ),
+            };
+            run_command(&mut client, Command::SetLocation(place)).await?;
+        }
+        Action::Conditions { region, .. } => match welcome.snapshot.location {
+            Some(place) => conditions::run(place, region),
+            None => bail!(
+                "the engine has not been told where the receiver is: \
+                 hugin-ctl location 57.71,11.97, or give --location"
+            ),
+        },
         Action::Channel { action } => match action {
             ChannelAction::List => welcome.snapshot.channels.iter().for_each(print_channel),
             ChannelAction::Add { freq, demod } => {

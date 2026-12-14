@@ -89,6 +89,32 @@ without more.
   Parameters are GVariant text: decimals for frequencies, quotes inside
   quotes for strings, `int32 ` before a negative whole number.
 
+## Drawing the display
+
+Everything in `SpectrumView` is drawn by the GPU, and nothing is drawn on
+the CPU per frame. Keep it so.
+
+- What changes with every spectrum row is OpenGL, in `spectrum_view/
+  renderer.rs` and `renderer/`: a `History` (the rows, as a ring of texture
+  rows) and one type per pass, each with its shader: `Waterfall`, `Trace`,
+  `Markers`. A pass finds its shader's settings once, when it is linked
+  (`Uniform` fields, `Common`): no names are looked up while drawing. Per
+  row the CPU uploads that row and works out the trace's decay; per frame
+  it sets a few uniforms.
+- What lies over it is GTK render nodes (colour rectangles and glyphs from
+  GTK's atlas, no Cairo), one widget per layer, each with a model that is
+  compared before anything is recorded again (`spectrum_view/paint.rs` has
+  what they share): `ScaleOverlay` (grid and scales), `BandOverlay` (band
+  strip and station names, laid out by the pure `annotations.rs`) and
+  `PointerOverlay` (the line, read-out and station box at the pointer).
+  Moving the pointer re-records only the last.
+- A new element is a new pass or a new layer of its own, not an addition
+  to an existing one. Something that changes per row belongs in a pass;
+  something that changes when the user does something, in a layer.
+
+Measured on the simulator: 143 GL frames in eight seconds, during which
+the scale layer was recorded three times and the band layer twice.
+
 ## Band plan
 
 Bands, their segments and labelled frequencies are data, never code. The
@@ -121,24 +147,54 @@ frequencies show the beacon whose turn it is (`ncdxf::on_air`, worked out
 from the clock alone). Time is always passed in, never read inside the
 crate's queries, so everything is testable at a fixed moment.
 
-Later stages (propagation, signal detection, identification) are outlined
-in the plan this came from; nothing of them exists yet.
+Later stages (signal detection, identification) are outlined in the plan
+this came from; nothing of them exists yet.
+
+## Location and conditions
+
+Where the receiver's antenna is, is engine state (`EngineState.location`,
+`Command::SetLocation`, `StateChange::Location`): `hugind --location
+57.71,11.97` or a Maidenhead locator, `hugin-ctl location [PLACE|none]`.
+The GTK client may override it (`location = { lat_deg, lon_deg }` in
+`gtk.toml`).
+
+`hugin-prop` turns place, time and space weather into what is shown:
+`Sun` (elevation, day/twilight/night, next rise or set), `SpaceWeather`
+(solar flux, Kp, NOAA's R/S/G scales), `Estimate` (a highest and lowest
+usable frequency and a `Rating` per band) and `Report`, which puts them
+together for `hugin-ctl conditions` and the client's "Conditions" section.
+The estimate is rule-of-thumb arithmetic, not a propagation model, and
+says so wherever it is shown; do not present it as a measurement.
+
+The program must work without the network. A fetch runs in a thread of
+its own, a failure is said where the data would have been shown (with the
+reason, and that the rest works), and is tried again after ten minutes.
+Old space weather says how old it is, and is dropped after two days.
 
 ## Fetched data
 
 `hugin-data` is the only crate that uses the network, and the engine does
-not depend on it. So far it fetches one thing: the EiBi schedule file of
-the season (`EibiCache`: conditional GET, kept in `~/.cache/hugin/eibi/`,
-asked for again after a week). EiBi's author gives the lists free to use,
-copy and distribute; the server only offers plain HTTP.
+not depend on it. It fetches two things:
+
+- the EiBi schedule file of the season (`EibiCache`: conditional GET, kept
+  in `~/.cache/hugin/eibi/`, asked for again after a week). EiBi's author
+  gives the lists free to use, copy and distribute; the server only offers
+  plain HTTP;
+- the space weather from NOAA's SWPC (`SwpcCache`: three small JSON files,
+  public domain, over HTTPS, kept in `~/.cache/hugin/swpc/`, asked for
+  again after half an hour).
+
 
 - `hugin-ctl data update [--force]`, `hugin-ctl data status`.
-- `hugin-gtk` fetches in the background at start when the file is missing
-  or old (`fetch = false` in `gtk.toml` turns that off; `--offline` does
-  for one run; the action `data-update` fetches now).
+- `hugin-gtk` fetches in the background when what is at hand is missing or
+  old (`fetch = false` in `gtk.toml` turns that off; `--offline` does for
+  one run; the action `data-update` fetches now).
 - The GUI test scripts run with `--offline` and a cache directory of their
   own, so they neither fetch nor show what was fetched.
-  `HUGIN_CACHE=DIR scripts/gui-screenshot.sh ...` shows from a cache.
+  For `scripts/gui-screenshot.sh`: `HUGIN_CACHE=DIR` shows from a cache,
+  `LOCATION=57.71,11.97` gives the engine a place, `SCREEN=1280x1500` a
+  taller screen (the whole panel), `ONLINE=1` lets it fetch. (Not `SIZE`:
+  the dev shell sets that.)
 - A fetch must say nothing of the user: a generic User-Agent only.
 
 ## Crates (`crates/`)
@@ -170,15 +226,18 @@ copy and distribute; the server only offers plain HTTP.
   callback and know nothing of the engine; `Session` holds the engine state
   and sends commands, without widgets; `Window` connects the two.
   `DisplaySettings` (scales, split, decay) is saved in
-  `~/.config/hugin/gtk.toml`. The band plan is drawn by `BandOverlay`
-  from what the pure `spectrum_view/annotations.rs` lays out (band strip,
-  station names, which label is under the pointer).
+  `~/.config/hugin/gtk.toml`. How the display is drawn is under
+  "Drawing the display" below.
 - `hugin-ctl` — CLI client for debugging, scripting and tests.
   `hugin-ctl bandplan at HZ | list | export DIR | check FILE |
   import-sdrpp FILE` looks things up in the band plan without an engine;
-  `hugin-ctl data update | status` fetches the broadcast schedules.
-- `hugin-data` — fetches and caches data from elsewhere (EiBi schedules)
-  over HTTP with `ureq`. Blocking; callers use a thread.
+  `hugin-ctl data update | status` fetches the broadcast schedules and
+  the space weather; `hugin-ctl location` and `hugin-ctl conditions` show
+  and set the receiver's place and what follows from it.
+- `hugin-data` — fetches and caches data from elsewhere (EiBi schedules,
+  NOAA space weather) with `ureq`. Blocking; callers use a thread.
+- `hugin-prop` — conditions at the receiver from place, time and space
+  weather: `Sun`, `SpaceWeather`, `Estimate`, `Report`. Pure arithmetic.
 - `hugin-bandplan` — what is known about frequencies: `Band`s with
   `Segment`s and `Station`s (labelled frequencies), read from TOML
   `PlanFile`s into a `Plan` that answers "what is at / in / next to".

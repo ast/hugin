@@ -4,6 +4,7 @@
 use crate::annotation_settings::AnnotationSettings;
 use crate::display_settings::DisplaySettings;
 use gtk::glib;
+use hugin_types::Location;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -19,8 +20,12 @@ pub struct Settings {
     /// What of the band plan is shown, and for which region.
     pub annotations: AnnotationSettings,
     /// Fetch the season's broadcast schedules (EiBi) when those at hand
-    /// are missing or more than a week old.
+    /// are missing or more than a week old, and the space weather (NOAA)
+    /// every half hour.
     pub fetch: bool,
+    /// Where the receiver is, when that is not what its engine says:
+    /// `location = { lat_deg = 57.71, lon_deg = 11.97 }`.
+    pub location: Option<Location>,
 }
 
 impl Default for Settings {
@@ -31,6 +36,7 @@ impl Default for Settings {
             display: DisplaySettings::default(),
             annotations: AnnotationSettings::default(),
             fetch: true,
+            location: None,
         }
     }
 }
@@ -100,6 +106,7 @@ mod tests {
                 region: 2,
             },
             fetch: false,
+            location: Location::new(57.71, 11.97),
         };
         settings.save(&path).unwrap();
         assert_eq!(Settings::load(&path), settings);

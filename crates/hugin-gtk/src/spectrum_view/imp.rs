@@ -3,15 +3,18 @@ use super::band_overlay::{BandModel, BandOverlay};
 use super::edge::Edge;
 use super::gl_loader::load_gl;
 use super::marker::Marker;
+use super::pointer_overlay::{Pointer, PointerOverlay};
 use super::renderer::Renderer;
 use super::scales::{ScaleOverlay, Scales};
 use super::view::View;
 use super::view_action::ViewAction;
 use crate::annotation_settings::AnnotationSettings;
 use crate::display_settings::DisplaySettings;
+use crate::format::format_hz;
 use gtk::subclass::prelude::*;
 use gtk::{gdk, glib, prelude::*};
-use hugin_bandplan::{Plan, UtcTime};
+use hugin_bandplan::{Kind, Plan, UtcTime};
+use hugin_prop::Estimate;
 use hugin_proto::SpectrumFrame;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -122,12 +125,17 @@ pub(super) fn pointed_at(view: View, x: f64, width: f64) -> f64 {
 #[derive(Default)]
 pub struct SpectrumView {
     pub(super) area: gtk::GLArea,
+    // The layers over the GL display, bottom to top. Each is recorded
+    // again only when what it shows changes.
     scales: ScaleOverlay,
     bands: BandOverlay,
+    pointer_layer: PointerOverlay,
     /// What is known about frequencies.
     plan: RefCell<Rc<Plan>>,
     /// What of it is shown.
     shown: Cell<AnnotationSettings>,
+    /// How the shortwave bands are likely to carry now, if that is known.
+    estimate: Cell<Option<Estimate>>,
     /// Where it is drawn, for the view as it is now.
     annotations: RefCell<Rc<Annotations>>,
     renderer: RefCell<Option<Renderer>>,
@@ -171,10 +179,12 @@ impl ObjectImpl for SpectrumView {
         // The overlays only draw; the pointer belongs to this widget.
         self.scales.set_can_target(false);
         self.bands.set_can_target(false);
+        self.pointer_layer.set_can_target(false);
         let stack = gtk::Overlay::new();
         stack.set_child(Some(&self.area));
         stack.add_overlay(&self.scales);
         stack.add_overlay(&self.bands);
+        stack.add_overlay(&self.pointer_layer);
         obj.append(&stack);
 
         self.area.connect_realize(glib::clone!(
@@ -318,6 +328,26 @@ impl SpectrumView {
                 .label_at(x, y)
                 .map_or(zone, Zone::Label),
             zone => zone,
+        }
+    }
+
+    /// The band a frequency is in, in words, with how it is likely to
+    /// carry now where that is estimated: "40 m · CW · est. good".
+    fn describe(&self, freq_hz: f64) -> String {
+        let plan = self.plan.borrow();
+        let mut words = plan.describe(freq_hz);
+        if let (Some(estimate), Some(band)) = (self.estimate.get(), plan.band_at(freq_hz))
+            && matches!(band.kind, Kind::Amateur | Kind::Broadcast)
+            && (1.5e6..30e6).contains(&freq_hz)
+        {
+            words.push_str(&format!(" · est. {}", estimate.rate(freq_hz).name()));
+        }
+        words
+    }
+
+    pub(super) fn set_estimate(&self, estimate: Option<Estimate>) {
+        if self.estimate.replace(estimate) != estimate {
+            self.update_pointer();
         }
     }
 
@@ -465,40 +495,50 @@ impl SpectrumView {
         }
     }
 
-    /// Hands the overlays what they should show. Cheap to call: an
-    /// overlay only redraws if something on it changed.
+    /// Hands the layers what they should show. Cheap to call: a layer is
+    /// only recorded again if something on it changed.
     fn update_scales(&self) {
         let (low, high) = self.display.get().spectrum_db();
-        let pointer = self.pointer.get();
         self.scales.set(Scales {
             view: self.view.get(),
             db_range: (low.round() as i32, high.round() as i32),
             plot_height: self.plot_height(),
-            pointer_x: pointer.map(|(x, _)| x),
         });
-
-        let hover = pointer.and_then(|(x, y)| match self.zone(x, y) {
-            Zone::Label(index) => Some(index),
-            _ => None,
-        });
-        let here = match (pointer, self.view.get()) {
-            (Some((x, _)), Some(view)) => {
-                self.plan.borrow().describe(view.freq_at(x / self.width()))
-            }
-            _ => String::new(),
-        };
         self.bands.set(BandModel {
             annotations: self.annotations.borrow().clone(),
             plot_height: self.plot_height(),
-            pointer,
-            hover,
-            here,
+        });
+        // What is under the pointer may be something else now.
+        self.update_pointer();
+    }
+
+    /// Hands the pointer's layer what is under the pointer. This is all
+    /// that moving the pointer changes: the other layers stay as they
+    /// were recorded.
+    fn update_pointer(&self) {
+        let (Some((x, y)), Some(view)) = (self.pointer.get(), self.view.get()) else {
+            self.pointer_layer.set(Pointer::default());
+            return;
+        };
+        let width = self.width();
+        let freq_hz = view.freq_at(x / width);
+        let annotations = self.annotations.borrow();
+        let label = match self.zone(x, y) {
+            Zone::Label(index) => annotations.labels.get(index).cloned(),
+            _ => None,
+        };
+        self.pointer_layer.set(Pointer {
+            at: Some((x, y)),
+            frequency: format_hz(freq_hz, view.span_hz / width),
+            band: self.describe(freq_hz),
+            label,
+            strip_top: self.plot_height() - annotations.strip_height(),
         });
     }
 
     fn pointer_moved(&self, pointer: Option<(f64, f64)>) {
         self.pointer.set(pointer);
-        self.update_scales();
+        self.update_pointer();
         // The pointer shows what a drag would do here.
         let cursor = pointer.and_then(|(x, y)| match self.zone(x, y) {
             Zone::Split => Some("row-resize"),

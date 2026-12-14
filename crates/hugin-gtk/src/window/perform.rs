@@ -182,7 +182,10 @@ impl Window {
                 }
             }
             Act::PlanReload => self.load_plan(),
-            Act::DataUpdate => self.fetch_schedules(true),
+            Act::DataUpdate => {
+                self.fetch_schedules(true);
+                self.fetch_weather(true);
+            }
             Act::Menu => {
                 self.view.open_menu();
                 return;

@@ -13,7 +13,7 @@ use hugin_proto::{
     ChannelConfig, ClientMsg, ClientStats, Command, DemodDesc, EngineState, EngineStats, ServerMsg,
     StateChange, StreamStats,
 };
-use hugin_types::{ChannelId, ClientId, DeviceArgs, ParamValue};
+use hugin_types::{ChannelId, ClientId, DeviceArgs, Location, ParamValue};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -354,6 +354,18 @@ impl Controller {
                     let tap = stream.fan_out.add_tap(queue);
                     stream.spectrum = SpectrumWorker::spawn(tap, config, self.rows.clone());
                 }
+                Ok(())
+            }
+            Command::SetLocation(location) => {
+                if let Some(place) = location
+                    && Location::new(place.lat_deg, place.lon_deg).is_none()
+                {
+                    return Err(format!(
+                        "{}, {} is not a place on Earth",
+                        place.lat_deg, place.lon_deg
+                    ));
+                }
+                self.commit(origin, StateChange::Location(location));
                 Ok(())
             }
             Command::CreateChannel(config) => self.create_channel(origin, config),

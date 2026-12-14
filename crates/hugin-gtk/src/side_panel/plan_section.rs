@@ -36,6 +36,8 @@ mod imp {
         /// How many stations are in view but not listed.
         pub(super) more: gtk::Label,
         pub(super) bookmark: gtk::Button,
+        /// Something to say of the plan itself.
+        pub(super) note: gtk::Label,
         /// The stations the list was built for.
         pub(super) listed: RefCell<Vec<Station>>,
         /// Controls are being set by the program, not by the user.
@@ -79,6 +81,12 @@ mod imp {
             self.bookmark
                 .set_tooltip_text(Some("Kept in bookmarks.toml and shown on the display"));
             obj.append(&self.bookmark);
+
+            self.note.set_xalign(0.0);
+            self.note.set_wrap(true);
+            self.note.add_css_class("dim-label");
+            self.note.set_visible(false);
+            obj.append(&self.note);
 
             obj.append(&row("Band strip", &self.bands));
             obj.append(&row("Station names", &self.labels));
@@ -184,15 +192,21 @@ impl PlanSection {
 
     /// Shows where the channel is tuned (`here`, empty outside every
     /// band), the stations in view, whether there is a channel to
-    /// bookmark, and what of the plan is drawn.
+    /// bookmark, what of the plan is drawn, and in `note` anything there
+    /// is to say of the plan itself (empty for nothing).
     pub fn show(
         &self,
         here: &str,
         stations: &[Station],
         has_channel: bool,
         shown: AnnotationSettings,
+        note: &str,
     ) {
         let imp = self.imp();
+        imp.note.set_visible(!note.is_empty());
+        if imp.note.text() != note {
+            imp.note.set_text(note);
+        }
         imp.here.set_text(match here {
             "" if has_channel => "Tuned outside every known band",
             "" => "No channel",

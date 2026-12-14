@@ -9,7 +9,7 @@ use hugin_dev_sim::SimDriver;
 use hugin_device::Driver;
 use hugin_engine::{Engine, bind_unix, serve_tcp, serve_unix};
 use hugin_proto::{Command, Endpoint};
-use hugin_types::DeviceArgs;
+use hugin_types::{DeviceArgs, Location};
 use std::path::PathBuf;
 use std::time::Duration;
 use tokio::net::TcpListener;
@@ -37,6 +37,13 @@ struct Args {
     /// the engine.
     #[arg(long, value_name = "NAME", num_args = 0..=1)]
     announce: Option<Option<String>>,
+
+    /// Where the receiver's antenna is: LATITUDE,LONGITUDE in degrees
+    /// (57.71,11.97; south and west negative) or a Maidenhead locator
+    /// (JO57xr). Clients use it for what depends on the place, such as
+    /// whether it is day there and which bands are likely open.
+    #[arg(long, value_name = "PLACE", allow_hyphen_values = true)]
+    location: Option<Location>,
 }
 
 /// The receiver backends built into this daemon.
@@ -117,6 +124,15 @@ async fn run(args: Args) -> Result<()> {
             Some(announcement)
         }
     };
+
+    if let Some(location) = args.location {
+        engine
+            .handle()
+            .command(Command::SetLocation(Some(location)))
+            .await?
+            .map_err(|reason| anyhow!("could not set the location: {reason}"))?;
+        info!(%location, "receiver location set");
+    }
 
     if let Some(device) = args.device {
         let handle = engine.handle();

@@ -31,6 +31,7 @@ fn change(change: &StateChange) -> Value {
             json!({ "channel_changed": json::channel(channel) })
         }
         StateChange::ChannelRemoved(id) => json!({ "channel_removed": id.0 }),
+        StateChange::Location(location) => json!({ "location": json::location(location) }),
     }
 }
 

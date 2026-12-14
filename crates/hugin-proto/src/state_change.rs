@@ -1,5 +1,5 @@
 use crate::{ChannelState, DeviceState, EngineState, SpectrumConfig};
-use hugin_types::ChannelId;
+use hugin_types::{ChannelId, Location};
 use serde::{Deserialize, Serialize};
 
 /// One change to `EngineState`. Carries the resulting value (for example the
@@ -12,6 +12,8 @@ pub enum StateChange {
     ChannelAdded(ChannelState),
     ChannelChanged(ChannelState),
     ChannelRemoved(ChannelId),
+    /// The receiver's place was set, or forgotten (`None`).
+    Location(Option<Location>),
 }
 
 impl StateChange {
@@ -27,6 +29,7 @@ impl StateChange {
                 }
             }
             StateChange::ChannelRemoved(id) => state.channels.retain(|c| c.id != id),
+            StateChange::Location(location) => state.location = location,
         }
     }
 }

@@ -78,11 +78,7 @@ impl EibiCache {
 
     /// Fetches the file, or finds that the one there is still current.
     pub fn update(&self) -> Result<Fetched, String> {
-        let agent: ureq::Agent = ureq::Agent::config_builder()
-            .timeout_global(Some(TIMEOUT))
-            .user_agent(concat!("hugin/", env!("CARGO_PKG_VERSION")))
-            .build()
-            .into();
+        let agent = crate::agent(TIMEOUT);
         let mut request = agent.get(&self.url);
         let known = std::fs::read_to_string(self.stamp_path()).ok();
         if let Some(known) = known.as_deref().filter(|_| self.path.exists()) {
@@ -157,8 +153,7 @@ impl EibiCache {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::{BufRead, BufReader, Write};
-    use std::net::TcpListener;
+    use crate::test_server::serve;
 
     const NOW: UtcTime = UtcTime(1_797_249_600);
 
@@ -174,32 +169,6 @@ mod tests {
         text
     }
 
-    /// Serves `answers` to one request each, and tells what was asked:
-    /// the head of every request.
-    fn serve(answers: Vec<String>) -> (String, std::thread::JoinHandle<Vec<String>>) {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!("http://{}/sked.csv", listener.local_addr().unwrap());
-        let server = std::thread::spawn(move || {
-            let mut asked = Vec::new();
-            for answer in answers {
-                let (mut stream, _) = listener.accept().unwrap();
-                let mut head = String::new();
-                let mut reader = BufReader::new(stream.try_clone().unwrap());
-                loop {
-                    let mut line = String::new();
-                    if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
-                        break;
-                    }
-                    head.push_str(&line);
-                }
-                asked.push(head);
-                stream.write_all(answer.as_bytes()).unwrap();
-            }
-            asked
-        });
-        (url, server)
-    }
-
     fn ok(body: &str) -> String {
         format!(
             "HTTP/1.1 200 OK\r\nLast-Modified: Sat, 05 Dec 2026 16:49:26 GMT\r\n\
@@ -211,11 +180,11 @@ mod tests {
     #[test]
     fn a_file_is_fetched_once_and_then_only_asked_after() {
         let dir = tempfile::tempdir().unwrap();
-        let (url, server) = serve(vec![
+        let (base, server) = serve(vec![
             ok(&schedule(150)),
             "HTTP/1.1 304 Not Modified\r\nConnection: close\r\n\r\n".to_string(),
         ]);
-        let cache = EibiCache::new(dir.path(), NOW).from_url(&url);
+        let cache = EibiCache::new(dir.path(), NOW).from_url(&format!("{base}/sked.csv"));
         assert!(cache.path().ends_with("eibi/sked-b26.csv"));
         assert!(!cache.is_fresh());
 
@@ -248,11 +217,11 @@ mod tests {
     #[test]
     fn what_is_not_a_schedule_is_not_kept() {
         let dir = tempfile::tempdir().unwrap();
-        let (url, server) = serve(vec![
+        let (base, server) = serve(vec![
             ok("<html>moved</html>"),
             "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string(),
         ]);
-        let cache = EibiCache::new(dir.path(), NOW).from_url(&url);
+        let cache = EibiCache::new(dir.path(), NOW).from_url(&format!("{base}/sked.csv"));
         assert!(cache.update().unwrap_err().contains("not a schedule"));
         assert!(cache.update().is_err());
         assert!(!cache.path().exists());

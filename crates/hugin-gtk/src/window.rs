@@ -20,8 +20,10 @@ use gtk::prelude::*;
 use gtk::{gdk, glib};
 use hugin_bandplan::{Plan, UtcTime};
 use hugin_client::AudioOutput;
-use hugin_data::{EibiCache, Fetched};
+use hugin_data::{EibiCache, Fetched, SwpcCache};
+use hugin_prop::{Report, SpaceWeather};
 use hugin_proto::{AudioCodec, ChannelStatus, Endpoint, WindowKind};
+use hugin_types::Location;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -37,6 +39,15 @@ const FIT_AFTER_ROWS: u32 = 25;
 const SAVE_DELAY: Duration = Duration::from_millis(500);
 
 mod perform;
+
+/// Seconds to wait after a fetch that failed before trying again.
+const WEATHER_RETRY_S: i64 = 600;
+
+/// How a fetch in the background went.
+enum FetchOutcome {
+    Schedules(Result<Fetched, String>),
+    Weather(Result<SpaceWeather, String>),
+}
 
 pub struct Window {
     app: gtk::Application,
@@ -59,10 +70,24 @@ pub struct Window {
     settings_path: PathBuf,
     /// What is known about frequencies: bands, stations, bookmarks.
     plan: RefCell<Rc<Plan>>,
-    /// Where a fetch of the schedules reports how it went.
-    fetched: async_channel::Sender<Result<Fetched, String>>,
-    /// A fetch is under way.
+    /// Where a fetch in the background reports how it went.
+    fetched: async_channel::Sender<FetchOutcome>,
+    /// A fetch of the schedules is under way.
     fetching: Cell<bool>,
+    /// A fetch of the space weather is under way, and when one was last
+    /// begun.
+    fetching_weather: Cell<bool>,
+    weather_tried_at: Cell<i64>,
+    /// When a fetch of the schedules was last begun.
+    schedules_tried_at: Cell<i64>,
+    /// Why the last fetch of the schedules, and of the space weather,
+    /// failed; empty if it did not.
+    schedules_problem: RefCell<String>,
+    weather_problem: RefCell<String>,
+    /// The space weather and when it was fetched, if it has been.
+    weather: Cell<Option<(SpaceWeather, UtcTime)>>,
+    /// The place and the minute the conditions were last shown for.
+    conditions_for: Cell<(Option<Location>, i64)>,
     /// The ten seconds the band plan was last shown for: the beacons
     /// change with them, and stations come and go by the minute.
     plan_shown_at: Cell<i64>,
@@ -130,6 +155,13 @@ impl Window {
             plan: RefCell::new(Rc::default()),
             fetched,
             fetching: Cell::new(false),
+            fetching_weather: Cell::new(false),
+            weather_tried_at: Cell::new(0),
+            schedules_tried_at: Cell::new(0),
+            schedules_problem: RefCell::new(String::new()),
+            weather_problem: RefCell::new(String::new()),
+            weather: Cell::new(SwpcCache::new(&hugin_bandplan::cache_dir()).load()),
+            conditions_for: Cell::new((None, 0)),
             plan_shown_at: Cell::new(0),
             rows_seen: Cell::new(0),
             save_pending: Cell::new(false),
@@ -234,7 +266,9 @@ impl Window {
         ));
         if settings.fetch {
             window.fetch_schedules(false);
+            window.fetch_weather(false);
         }
+        window.show_conditions();
 
         window.save_periodically();
         window.watch_audio();
@@ -327,8 +361,80 @@ impl Window {
         self.view.set_band(band);
 
         self.show_plan();
+        // The engine may just have been told where it is.
+        if self.place() != self.conditions_for.get().0 {
+            self.show_conditions();
+        }
         self.show_status();
         self.sync_actions();
+    }
+
+    /// Where the receiver is: as the settings say, else as its engine
+    /// says.
+    fn place(&self) -> Option<Location> {
+        self.settings
+            .get()
+            .location
+            .or(self.session.state().location)
+    }
+
+    /// Why nothing is fetched at all, if that is so.
+    fn why_nothing_is_fetched(&self) -> Option<&'static str> {
+        if self.args.offline {
+            Some("Started with --offline: nothing is fetched.")
+        } else if !self.settings.get().fetch {
+            Some("Fetching is switched off (fetch = false in gtk.toml).")
+        } else {
+            None
+        }
+    }
+
+    /// Why the space weather is missing or old, if there is something to
+    /// say of that.
+    fn why_no_weather(&self) -> String {
+        let problem = self.weather_problem.borrow();
+        match self.why_nothing_is_fetched() {
+            Some(why) => why.to_string(),
+            None if problem.is_empty() => String::new(),
+            None => {
+                format!("It could not be fetched, and is tried again every ten minutes: {problem}")
+            }
+        }
+    }
+
+    /// What there is to say of the broadcast schedules, if they are not
+    /// simply there.
+    fn schedules_note(&self) -> String {
+        let cache = EibiCache::new(&hugin_bandplan::cache_dir(), UtcTime::now());
+        let problem = self.schedules_problem.borrow();
+        let at_hand = if cache.path().exists() {
+            "Those at hand are used."
+        } else {
+            "Without them only the band plan's own frequencies are named."
+        };
+        if !problem.is_empty() {
+            format!("The broadcast schedules could not be fetched. {at_hand} ({problem})")
+        } else if !cache.path().exists() {
+            match self.why_nothing_is_fetched() {
+                Some(why) => format!("No broadcast schedules. {why}"),
+                None => String::new(),
+            }
+        } else {
+            String::new()
+        }
+    }
+
+    /// Shows the conditions at the receiver as they are now.
+    fn show_conditions(&self) {
+        let now = UtcTime::now();
+        let place = self.place();
+        self.conditions_for.set((place, now.0.div_euclid(60)));
+        let report =
+            place.map(|place| Report::new(place, self.weather.get(), &self.plan.borrow(), now));
+        self.panel
+            .show_conditions(report.as_ref(), &self.why_no_weather());
+        self.view
+            .set_estimate(report.and_then(|report| report.estimate));
     }
 
     /// The directory the band plan files and the bookmarks are in: the
@@ -380,6 +486,7 @@ impl Window {
             &stations,
             tuned.is_some(),
             self.settings.get().annotations,
+            &self.schedules_note(),
         );
     }
 
@@ -391,6 +498,36 @@ impl Window {
             self.view.refresh_plan();
             self.show_plan();
         }
+        // The sun moves by the minute, and the space weather goes stale.
+        if now.0.div_euclid(60) != self.conditions_for.get().1 {
+            self.show_conditions();
+            // What could not be had before may be had now.
+            if self.settings.get().fetch {
+                self.fetch_weather(false);
+                self.fetch_schedules(false);
+            }
+        }
+    }
+
+    /// Fetches the space weather in the background, if what is at hand
+    /// is missing or more than half an hour old, or `anyway`. Never when
+    /// started with `--offline`, and not right after a try that failed.
+    pub(super) fn fetch_weather(&self, anyway: bool) {
+        let now = UtcTime::now().0;
+        let cache = SwpcCache::new(&hugin_bandplan::cache_dir());
+        let too_soon = now - self.weather_tried_at.get() < WEATHER_RETRY_S;
+        if self.args.offline
+            || self.fetching_weather.get()
+            || (!anyway && (too_soon || cache.is_fresh()))
+        {
+            return;
+        }
+        self.fetching_weather.set(true);
+        self.weather_tried_at.set(now);
+        let report = self.fetched.clone();
+        std::thread::spawn(move || {
+            let _ = report.send_blocking(FetchOutcome::Weather(cache.update()));
+        });
     }
 
     /// Fetches the season's broadcast schedules in the background, if
@@ -403,30 +540,52 @@ impl Window {
             }
             return;
         }
-        let cache = EibiCache::new(&hugin_bandplan::cache_dir(), UtcTime::now());
-        if self.fetching.get() || (!anyway && cache.is_fresh()) {
+        let now = UtcTime::now();
+        let cache = EibiCache::new(&hugin_bandplan::cache_dir(), now);
+        let too_soon = now.0 - self.schedules_tried_at.get() < WEATHER_RETRY_S;
+        if self.fetching.get() || (!anyway && (too_soon || cache.is_fresh())) {
             return;
         }
         self.fetching.set(true);
+        self.schedules_tried_at.set(now.0);
         let report = self.fetched.clone();
         std::thread::spawn(move || {
-            let _ = report.send_blocking(cache.update());
+            let _ = report.send_blocking(FetchOutcome::Schedules(cache.update()));
         });
     }
 
-    fn on_fetched(&self, outcome: Result<Fetched, String>) {
-        self.fetching.set(false);
+    fn on_fetched(&self, outcome: FetchOutcome) {
         match outcome {
-            Ok(fetched) if fetched.changed => {
-                eprintln!(
-                    "hugin-gtk: fetched the schedules of {} transmissions to {}",
-                    fetched.stations,
-                    fetched.path.display()
-                );
-                self.load_plan();
+            FetchOutcome::Schedules(outcome) => {
+                self.fetching.set(false);
+                self.schedules_problem
+                    .replace(outcome.as_ref().err().cloned().unwrap_or_default());
+                match outcome {
+                    Ok(fetched) if fetched.changed => {
+                        eprintln!(
+                            "hugin-gtk: fetched the schedules of {} transmissions to {}",
+                            fetched.stations,
+                            fetched.path.display()
+                        );
+                        self.load_plan();
+                    }
+                    Ok(_) => self.show_plan(),
+                    Err(reason) => {
+                        eprintln!("hugin-gtk: no new schedules: {reason}");
+                        self.show_plan();
+                    }
+                }
             }
-            Ok(_) => {}
-            Err(reason) => eprintln!("hugin-gtk: no new schedules: {reason}"),
+            FetchOutcome::Weather(outcome) => {
+                self.fetching_weather.set(false);
+                self.weather_problem
+                    .replace(outcome.as_ref().err().cloned().unwrap_or_default());
+                match outcome {
+                    Ok(weather) => self.weather.set(Some((weather, UtcTime::now()))),
+                    Err(reason) => eprintln!("hugin-gtk: no new space weather: {reason}"),
+                }
+                self.show_conditions();
+            }
         }
     }
 

@@ -140,12 +140,25 @@ fn demod(demod: &DemodDesc) -> Value {
 }
 
 /// Everything about an engine's state.
+/// Where the receiver is, or null if the engine has not been told.
+pub fn location(location: &Option<hugin_types::Location>) -> Value {
+    match location {
+        Some(place) => json!({
+            "lat_deg": place.lat_deg,
+            "lon_deg": place.lon_deg,
+            "locator": place.locator(),
+        }),
+        None => Value::Null,
+    }
+}
+
 pub fn state(state: &EngineState, revision: u64, demods: &[DemodDesc]) -> Value {
     json!({
         "revision": revision,
         "device": state.device.as_ref().map(device),
         "spectrum": spectrum_config(&state.spectrum),
         "channels": state.channels.iter().map(channel).collect::<Vec<_>>(),
+        "location": location(&state.location),
         "demodulators": demods.iter().map(demod).collect::<Vec<_>>(),
     })
 }

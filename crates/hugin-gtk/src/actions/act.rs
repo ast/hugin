@@ -78,7 +78,7 @@ pub enum Act {
     BookmarkRemove,
     /// Read the band plan files again.
     PlanReload,
-    /// Fetch the season's broadcast schedules now.
+    /// Fetch the season's broadcast schedules and the space weather now.
     DataUpdate,
     /// Bring up the display's menu, at the pointer or in the middle.
     Menu,
@@ -371,7 +371,7 @@ pub const ACTIONS: &[ActionSpec] = &[
         "data-update",
         Param::None,
         State::None,
-        "Fetch the season's broadcast schedules (EiBi) now",
+        "Fetch the broadcast schedules (EiBi) and the space weather (NOAA) now",
     ),
     spec(
         "menu",

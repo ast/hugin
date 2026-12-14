@@ -30,12 +30,15 @@ export XDG_RUNTIME_DIR=$runtime
 # The client's saved settings are left alone: it starts as on first use.
 export XDG_CONFIG_HOME=$runtime/config
 # Nothing fetched earlier is shown, unless HUGIN_CACHE names a cache
-# directory to show from; nothing is fetched either way.
+# directory to show from; nothing is fetched either, unless ONLINE is set.
+# SCREEN is the size of the screen, 1280x720 if not given.
 export XDG_CACHE_HOME=${HUGIN_CACHE:-$runtime/cache}
 unset WAYLAND_DISPLAY DISPLAY SWAYSOCK
-printf 'output HEADLESS-1 resolution 1280x720\ndefault_border none\n' > "$runtime/sway.conf"
+printf 'output HEADLESS-1 mode --custom %s\ndefault_border none\n' "${SCREEN:-1280x720}" > "$runtime/sway.conf"
 
-target/debug/hugind --listen "unix:$runtime/hugind.sock" --device "${DEVICE:-sim}" 2> "$runtime/hugind.log" &
+# LOCATION says where the receiver is, for what depends on the place.
+target/debug/hugind --listen "unix:$runtime/hugind.sock" --device "${DEVICE:-sim}" \
+    ${LOCATION:+--location "$LOCATION"} 2> "$runtime/hugind.log" &
 engine_pid=$!
 WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 "$sway" -c "$runtime/sway.conf" > "$runtime/sway.log" 2>&1 &
 sway_pid=$!
@@ -47,8 +50,10 @@ done
 export WAYLAND_DISPLAY=wayland-1
 # Under a name of its own: started as itself it would only bring up a
 # hugin-gtk already running on the desktop, and show nothing here.
+offline=--offline
+[ -z "${ONLINE:-}" ] || offline=
 GDK_BACKEND=wayland target/debug/hugin-gtk --instance "shot$$" \
-    --connect "unix:$runtime/hugind.sock" --no-audio --offline "$@" &
+    --connect "unix:$runtime/hugind.sock" --no-audio $offline "$@" &
 gtk_pid=$!
 sleep "${WAIT:-6}"
 "$grim" "$out"

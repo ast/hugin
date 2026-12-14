@@ -147,6 +147,14 @@ act view-all; shot plan
 act bookmark-remove
 grep -q 'test net' "$bookmarks" 2>/dev/null && { echo "FAIL  bookmark-remove left it"; failed=1; } || echo "ok    bookmark-remove"
 
+# Where the receiver is, is the engine's to know.
+ctl location | grep -q "not set" && echo "ok    no location to begin with" || { echo "FAIL  a location from nowhere"; failed=1; }
+ctl location 57.71,11.97
+ctl location | grep -q "JO57xr" && echo "ok    location set" || { echo "FAIL  location not set"; failed=1; }
+sleep 0.5; shot conditions
+ctl location none
+ctl location | grep -q "not set" && echo "ok    location forgotten" || { echo "FAIL  location still set"; failed=1; }
+
 # A second start brings up the first and goes away; another name runs beside it.
 if client 2> "$runtime/second.log"; then
     grep -q "already running" "$runtime/second.log" && echo "ok    a second start defers to the first" || { echo "FAIL  second start said nothing"; failed=1; }

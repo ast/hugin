@@ -1,4 +1,5 @@
 use crate::{ChannelState, DeviceState, SpectrumConfig};
+use hugin_types::Location;
 use serde::{Deserialize, Serialize};
 
 /// Everything a client needs to mirror the engine. Sent whole at handshake,
@@ -8,4 +9,6 @@ pub struct EngineState {
     pub device: Option<DeviceState>,
     pub spectrum: SpectrumConfig,
     pub channels: Vec<ChannelState>,
+    /// Where the receiver's antenna is, if the engine has been told.
+    pub location: Option<Location>,
 }

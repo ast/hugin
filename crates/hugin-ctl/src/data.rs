@@ -3,15 +3,17 @@
 use anyhow::{Result, anyhow};
 use clap::Subcommand;
 use hugin_bandplan::{UtcTime, cache_dir};
-use hugin_data::EibiCache;
+use hugin_data::{EibiCache, SwpcCache};
 
 #[derive(Debug, Subcommand)]
 pub enum DataAction {
-    /// Fetch the EiBi broadcast schedules of the season, if those at hand
-    /// are missing or more than a week old. They are free to use and come
-    /// from www.eibispace.de; the request says nothing of the user.
+    /// Fetch the EiBi broadcast schedules of the season (from
+    /// www.eibispace.de, free to use) if those at hand are missing or more
+    /// than a week old, and the space weather (from NOAA, public domain)
+    /// if it is more than half an hour old. The requests say nothing of
+    /// the user.
     Update {
-        /// Ask the server even if the file at hand is recent.
+        /// Ask the servers even if what is at hand is recent.
         #[arg(long)]
         force: bool,
     },
@@ -21,23 +23,36 @@ pub enum DataAction {
 
 pub fn run(action: DataAction) -> Result<()> {
     let cache = EibiCache::new(&cache_dir(), UtcTime::now());
+    let weather = SwpcCache::new(&cache_dir());
     match action {
         DataAction::Update { force } => {
-            if !force && cache.is_fresh() {
+            // Each is tried, whatever becomes of the other.
+            let schedules = if !force && cache.is_fresh() {
                 println!("{} is less than a week old", cache.path().display());
-                return Ok(());
-            }
-            let fetched = cache.update().map_err(|reason| anyhow!(reason))?;
-            println!(
-                "{}: {} transmissions, {}",
-                fetched.path.display(),
-                fetched.stations,
-                if fetched.changed {
-                    "fetched"
-                } else {
-                    "unchanged on the server"
-                }
-            );
+                Ok(())
+            } else {
+                cache.update().map(|fetched| {
+                    println!(
+                        "{}: {} transmissions, {}",
+                        fetched.path.display(),
+                        fetched.stations,
+                        if fetched.changed {
+                            "fetched"
+                        } else {
+                            "unchanged on the server"
+                        }
+                    );
+                })
+            };
+            let space = if !force && weather.is_fresh() {
+                println!("the space weather is less than half an hour old");
+                Ok(())
+            } else {
+                weather
+                    .update()
+                    .map(|now| println!("space weather: {}", now.summary()))
+            };
+            schedules.and(space).map_err(|reason| anyhow!(reason))?;
         }
         DataAction::Status => {
             println!("schedules: {}", cache.url());
@@ -47,6 +62,12 @@ pub fn run(action: DataAction) -> Result<()> {
                 (true, false) => "more than a week old",
             };
             println!("kept in:   {} ({state})", cache.path().display());
+            println!("space weather: {}", weather.url());
+            let state = match weather.load() {
+                Some((now, _)) => now.summary(),
+                None => "not fetched, or days old".to_string(),
+            };
+            println!("kept in:   {} ({state})", weather.dir().display());
         }
     }
     Ok(())

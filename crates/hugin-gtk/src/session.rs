@@ -535,8 +535,10 @@ impl Session {
         match msg {
             ServerMsg::State { change, .. } => {
                 let about_spectrum = matches!(change, StateChange::Spectrum(_));
-                let about_channels =
-                    !matches!(change, StateChange::Device(_) | StateChange::Spectrum(_));
+                let about_channels = !matches!(
+                    change,
+                    StateChange::Device(_) | StateChange::Spectrum(_) | StateChange::Location(_)
+                );
                 {
                     let mut state = self.state.borrow_mut();
                     change.apply(&mut state);

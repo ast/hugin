@@ -13,6 +13,8 @@ mod edge;
 mod gl_loader;
 mod imp;
 mod marker;
+mod paint;
+mod pointer_overlay;
 mod renderer;
 mod scales;
 mod spectrum_request;
@@ -86,6 +88,12 @@ impl SpectrumView {
     /// stations come on the air and leave it.
     pub fn refresh_plan(&self) {
         self.imp().lay_out();
+    }
+
+    /// Sets how the shortwave bands are likely to carry now, for telling
+    /// under the pointer; `None` when that is not known.
+    pub fn set_estimate(&self, estimate: Option<hugin_prop::Estimate>) {
+        self.imp().set_estimate(estimate);
     }
 
     /// Sets what of the band plan is shown.

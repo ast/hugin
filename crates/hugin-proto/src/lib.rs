@@ -84,7 +84,7 @@ pub use worker_stats::WorkerStats;
 pub const MAGIC: [u8; 4] = *b"HUGN";
 
 /// Both sides must use exactly the same version.
-pub const PROTO_VERSION: u16 = 6;
+pub const PROTO_VERSION: u16 = 7;
 
 /// The mDNS service type under which an engine listening on TCP may
 /// announce itself on the local network.

@@ -1,8 +1,9 @@
 //! The panel of settings beside the display, in sections ordered by how
 //! often they are used: the channel being listened to, the band plan
-//! around it, the receiver hardware, and the display.
+//! around it, the conditions, the receiver hardware, and the display.
 
 mod channel_section;
+mod conditions_section;
 mod display_section;
 mod panel_action;
 mod plan_section;
@@ -13,11 +14,13 @@ pub use panel_action::PanelAction;
 use crate::annotation_settings::AnnotationSettings;
 use crate::display_settings::DisplaySettings;
 use channel_section::ChannelSection;
+use conditions_section::ConditionsSection;
 use display_section::DisplaySection;
 use gtk::glib;
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
 use hugin_bandplan::Station;
+use hugin_prop::Report;
 use hugin_proto::{ChannelState, EngineState};
 use panel_action::ActionHandler;
 use plan_section::PlanSection;
@@ -49,6 +52,7 @@ mod imp {
         pub(super) revealer: gtk::Revealer,
         pub(super) channel: ChannelSection,
         pub(super) plan: PlanSection,
+        pub(super) conditions: ConditionsSection,
         pub(super) receiver: ReceiverSection,
         pub(super) display: DisplaySection,
         pub(super) on_action: RefCell<Option<ActionHandler>>,
@@ -73,6 +77,7 @@ mod imp {
             sections.set_margin_top(8);
             sections.append(&section("Channel", &self.channel));
             sections.append(&section("Band plan", &self.plan));
+            sections.append(&section("Conditions", &self.conditions));
             sections.append(&section("Receiver", &self.receiver));
             sections.append(&section("Display", &self.display));
 
@@ -152,15 +157,26 @@ impl SidePanel {
 
     /// Shows the band plan around the channel: where it is tuned, in
     /// words, the known frequencies in view, whether there is a channel,
-    /// and what of the plan is drawn on the display.
+    /// what of the plan is drawn on the display, and in `note` anything
+    /// there is to say of the plan itself, such as schedules that could
+    /// not be fetched.
     pub fn show_plan(
         &self,
         here: &str,
         stations: &[Station],
         has_channel: bool,
         shown: AnnotationSettings,
+        note: &str,
     ) {
-        self.imp().plan.show(here, stations, has_channel, shown);
+        self.imp()
+            .plan
+            .show(here, stations, has_channel, shown, note);
+    }
+
+    /// Shows the conditions at the receiver, or without a report how to
+    /// get one.
+    pub fn show_conditions(&self, report: Option<&Report>, fetching: &str) {
+        self.imp().conditions.show(report, fetching);
     }
 
     /// Shows the scales and layout in use.

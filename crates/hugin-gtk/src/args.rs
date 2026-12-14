@@ -65,8 +65,8 @@ pub struct Args {
     #[arg(long)]
     pub no_audio: bool,
 
-    /// Fetch nothing from the internet: no broadcast schedules, whatever
-    /// the settings say.
+    /// Fetch nothing from the internet: no broadcast schedules and no
+    /// space weather, whatever the settings say.
     #[arg(long)]
     pub offline: bool,
 

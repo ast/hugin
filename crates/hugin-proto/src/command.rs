@@ -1,5 +1,5 @@
 use crate::{ChannelConfig, SpectrumConfig};
-use hugin_types::{ChannelId, DeviceArgs, ParamValue};
+use hugin_types::{ChannelId, DeviceArgs, Location, ParamValue};
 use serde::{Deserialize, Serialize};
 
 /// A request to change engine state. Commands set absolute values, never
@@ -26,4 +26,7 @@ pub enum Command {
         id: String,
         value: ParamValue,
     },
+    /// Tell the engine where the receiver's antenna is, or (`None`) that
+    /// it is not known.
+    SetLocation(Option<Location>),
 }
