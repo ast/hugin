@@ -11,7 +11,7 @@ use crate::annotation_settings::AnnotationSettings;
 use crate::display_settings::DisplaySettings;
 use gtk::subclass::prelude::*;
 use gtk::{gdk, glib, prelude::*};
-use hugin_bandplan::Plan;
+use hugin_bandplan::{Plan, UtcTime};
 use hugin_proto::SpectrumFrame;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -332,14 +332,15 @@ impl SpectrumView {
         }
     }
 
-    /// Works out where the band plan is drawn, for the view, the size and
-    /// the plan as they are now, and shows it.
-    fn lay_out(&self) {
+    /// Works out where the band plan is drawn, for the view, the size, the
+    /// plan and the time of day as they are now, and shows it.
+    pub(super) fn lay_out(&self) {
         let shown = self.shown.get();
         let annotations = match self.view.get() {
             Some(view) => annotations::lay_out(
                 &self.plan.borrow(),
                 view,
+                UtcTime::now(),
                 self.area.width() as f64,
                 (shown.bands, shown.labels),
                 annotations::label_rows(self.plot_height()),

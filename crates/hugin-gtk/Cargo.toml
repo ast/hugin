@@ -6,6 +6,7 @@ publish.workspace = true
 
 [dependencies]
 hugin-bandplan.workspace = true
+hugin-data.workspace = true
 hugin-client = { workspace = true, features = ["playback"] }
 hugin-proto.workspace = true
 hugin-types.workspace = true

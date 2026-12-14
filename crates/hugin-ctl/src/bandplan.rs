@@ -2,20 +2,26 @@
 
 use anyhow::{Context, Result, bail};
 use clap::Subcommand;
-use hugin_bandplan::{BUILTIN, Plan, PlanFile, Station, config_dir};
+use hugin_bandplan::{
+    BUILTIN, Band, Kind, Plan, PlanFile, Station, UtcTime, cache_dir, config_dir,
+};
 use std::path::PathBuf;
 
 #[derive(Debug, Subcommand)]
 pub enum BandplanAction {
     /// What is known at a frequency in Hz: its band, the segment of it,
-    /// and the stations nearby.
+    /// and the stations nearby that are on the air now.
     At {
         hz: f64,
         /// How far off a station may be and still be listed, in Hz.
         #[arg(long, default_value_t = 3000.0)]
         within: f64,
+        /// List the stations that are not on the air now as well.
+        #[arg(long)]
+        all: bool,
     },
-    /// List the bands and stations of the plan, or of a part of it.
+    /// List the bands of the plan and the stations on the air now, or
+    /// those of a part of it.
     List {
         /// Lower edge in Hz.
         #[arg(long, default_value_t = 0.0)]
@@ -23,7 +29,13 @@ pub enum BandplanAction {
         /// Upper edge in Hz.
         #[arg(long, default_value_t = f64::MAX)]
         hi: f64,
+        /// List the stations that are not on the air now as well.
+        #[arg(long)]
+        all: bool,
     },
+    /// Turn a band plan file of SDR++ (its `bandplans/*.json`) into one of
+    /// Hugin's, printed for putting in ~/.config/hugin/bandplan.d/.
+    ImportSdrpp { file: PathBuf },
     /// Write the files that come with the program into a directory, as a
     /// start for one's own. A file put in ~/.config/hugin/bandplan.d/
     /// under the same name takes the place of the one that came with the
@@ -51,7 +63,7 @@ fn station_line(station: &Station) -> String {
 
 pub fn run(region: u8, action: BandplanAction) -> Result<()> {
     match action {
-        BandplanAction::At { hz, within } => {
+        BandplanAction::At { hz, within, all } => {
             let plan = load(region);
             match plan.band_at(hz) {
                 Some(band) => println!(
@@ -72,11 +84,10 @@ pub fn run(region: u8, action: BandplanAction) -> Result<()> {
                     mhz(segment.hi_hz)
                 );
             }
-            for station in plan.stations_in(hz - within, hz + within) {
-                println!("{}", station_line(station));
-            }
+            stations(&plan, hz - within, hz + within, all);
         }
-        BandplanAction::List { lo, hi } => {
+        BandplanAction::ImportSdrpp { file } => print!("{}", import_sdrpp(&file)?.to_toml()),
+        BandplanAction::List { lo, hi, all } => {
             let plan = load(region);
             for band in plan.bands_in(lo, hi) {
                 println!(
@@ -95,9 +106,7 @@ pub fn run(region: u8, action: BandplanAction) -> Result<()> {
                     );
                 }
             }
-            for station in plan.stations_in(lo, hi) {
-                println!("{}", station_line(station));
-            }
+            stations(&plan, lo, hi, all);
         }
         BandplanAction::Export { dir } => {
             std::fs::create_dir_all(&dir)
@@ -143,9 +152,75 @@ pub fn run(region: u8, action: BandplanAction) -> Result<()> {
 /// The plan as the programs use it, with what is wrong with the files
 /// said on the way.
 fn load(region: u8) -> Plan {
-    let (plan, problems) = Plan::load(region, &config_dir());
+    let (plan, problems) = Plan::load(region, &config_dir(), &cache_dir(), UtcTime::now());
     for problem in problems {
         eprintln!("hugin-ctl: band plan: {problem}");
     }
     plan
+}
+
+/// Prints the stations in a range: those on the air now, or all that are
+/// known, each with its schedule.
+fn stations(plan: &Plan, lo_hz: f64, hi_hz: f64, all: bool) {
+    if all {
+        for station in plan.stations_in(lo_hz, hi_hz) {
+            println!("{}", station_line(station));
+        }
+        return;
+    }
+    let on_air = plan.on_air(lo_hz, hi_hz, UtcTime::now());
+    for station in &on_air {
+        println!("{}", station_line(station));
+    }
+    let silent = plan
+        .stations_in(lo_hz, hi_hz)
+        .iter()
+        .filter(|station| !station.on_air(UtcTime::now()))
+        .count();
+    if silent > 0 {
+        println!("({silent} more are not on the air now: --all lists them)");
+    }
+}
+
+/// The bands of an SDR++ band plan file.
+fn import_sdrpp(file: &PathBuf) -> Result<PlanFile> {
+    let text =
+        std::fs::read_to_string(file).with_context(|| format!("cannot read {}", file.display()))?;
+    let json: serde_json::Value =
+        serde_json::from_str(&text).with_context(|| format!("{} is not JSON", file.display()))?;
+    let Some(bands) = json["bands"].as_array() else {
+        bail!(
+            "{} has no \"bands\": not an SDR++ band plan",
+            file.display()
+        );
+    };
+    let mut plan = PlanFile {
+        name: json["name"]
+            .as_str()
+            .unwrap_or("Imported from SDR++")
+            .to_string(),
+        ..PlanFile::default()
+    };
+    for band in bands {
+        let (Some(lo_hz), Some(hi_hz)) = (band["start"].as_f64(), band["end"].as_f64()) else {
+            continue;
+        };
+        let kind = match band["type"].as_str().unwrap_or("") {
+            "amateur" => Kind::Amateur,
+            "broadcast" => Kind::Broadcast,
+            "aviation" => Kind::Aero,
+            "marine" => Kind::Marine,
+            "military" | "satellite" => Kind::Utility,
+            _ => Kind::Other,
+        };
+        plan.bands.push(Band {
+            name: band["name"].as_str().unwrap_or("").to_string(),
+            lo_hz,
+            hi_hz,
+            kind,
+            segments: Vec::new(),
+        });
+    }
+    plan.bands.sort_by(|a, b| a.lo_hz.total_cmp(&b.lo_hz));
+    Ok(plan.sound())
 }

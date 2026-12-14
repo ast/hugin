@@ -78,6 +78,8 @@ pub enum Act {
     BookmarkRemove,
     /// Read the band plan files again.
     PlanReload,
+    /// Fetch the season's broadcast schedules now.
+    DataUpdate,
     /// Bring up the display's menu, at the pointer or in the middle.
     Menu,
     /// Give the display the keyboard.
@@ -366,6 +368,12 @@ pub const ACTIONS: &[ActionSpec] = &[
         "Read the band plan files again",
     ),
     spec(
+        "data-update",
+        Param::None,
+        State::None,
+        "Fetch the season's broadcast schedules (EiBi) now",
+    ),
+    spec(
         "menu",
         Param::None,
         State::None,
@@ -442,6 +450,7 @@ impl Act {
             "bookmark-add" => text().map(Act::BookmarkAdd),
             "bookmark-remove" => plain(Act::BookmarkRemove),
             "plan-reload" => plain(Act::PlanReload),
+            "data-update" => plain(Act::DataUpdate),
             "menu" => plain(Act::Menu),
             "focus-display" => plain(Act::FocusDisplay),
             "quit" => plain(Act::Quit),

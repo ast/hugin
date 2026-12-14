@@ -5,7 +5,7 @@ use crate::actions::Act;
 use crate::display_settings::DisplaySettings;
 use crate::format::format_hz;
 use gtk::prelude::*;
-use hugin_bandplan::{BOOKMARKS_FILE, Bookmarks, Kind, Station};
+use hugin_bandplan::{BOOKMARKS_FILE, Bookmarks, Kind, Station, UtcTime};
 use hugin_proto::{Command, WindowKind};
 use hugin_types::ParamValue;
 
@@ -142,11 +142,13 @@ impl Window {
             }
             Act::StationStep(steps) => {
                 let plan = self.plan.borrow().clone();
+                let now = UtcTime::now();
                 let station = self
                     .stepped(steps, |plan, hz, up| {
-                        plan.next_station(hz, up).map(|station| station.freq_hz)
+                        plan.next_station(hz, up, now)
+                            .map(|station| station.freq_hz)
                     })
-                    .and_then(|hz| plan.station_near(hz, 0.5).cloned());
+                    .and_then(|hz| plan.station_near(hz, 0.5, now).cloned());
                 if let Some(station) = station {
                     self.tune_station(station.freq_hz, station.mode.as_deref());
                     return;
@@ -167,6 +169,7 @@ impl Window {
                             mode,
                             kind: Kind::Bookmark,
                             note: String::new(),
+                            schedule: None,
                         });
                     });
                 }
@@ -179,6 +182,7 @@ impl Window {
                 }
             }
             Act::PlanReload => self.load_plan(),
+            Act::DataUpdate => self.fetch_schedules(true),
             Act::Menu => {
                 self.view.open_menu();
                 return;

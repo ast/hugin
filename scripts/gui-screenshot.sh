@@ -29,6 +29,9 @@ trap cleanup EXIT
 export XDG_RUNTIME_DIR=$runtime
 # The client's saved settings are left alone: it starts as on first use.
 export XDG_CONFIG_HOME=$runtime/config
+# Nothing fetched earlier is shown, unless HUGIN_CACHE names a cache
+# directory to show from; nothing is fetched either way.
+export XDG_CACHE_HOME=${HUGIN_CACHE:-$runtime/cache}
 unset WAYLAND_DISPLAY DISPLAY SWAYSOCK
 printf 'output HEADLESS-1 resolution 1280x720\ndefault_border none\n' > "$runtime/sway.conf"
 
@@ -45,7 +48,7 @@ export WAYLAND_DISPLAY=wayland-1
 # Under a name of its own: started as itself it would only bring up a
 # hugin-gtk already running on the desktop, and show nothing here.
 GDK_BACKEND=wayland target/debug/hugin-gtk --instance "shot$$" \
-    --connect "unix:$runtime/hugind.sock" --no-audio "$@" &
+    --connect "unix:$runtime/hugind.sock" --no-audio --offline "$@" &
 gtk_pid=$!
 sleep "${WAIT:-6}"
 "$grim" "$out"

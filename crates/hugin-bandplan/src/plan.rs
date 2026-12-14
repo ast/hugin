@@ -1,4 +1,7 @@
-use crate::{BOOKMARKS_FILE, BUILTIN, Band, Bookmarks, PlanFile, Segment, Station, USER_DIR};
+use crate::{
+    BOOKMARKS_FILE, BUILTIN, Band, Bookmarks, EIBI_DIR, PlanFile, Segment, Station, USER_DIR,
+    UtcTime, eibi,
+};
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -33,10 +36,16 @@ impl Plan {
         plan
     }
 
-    /// The plan for a region: the built-in files, the user's own in
-    /// `config_dir/bandplan.d` (one of a built-in file's name takes its
-    /// place) and the bookmarks. Problems are told, never fatal.
-    pub fn load(region: u8, config_dir: &Path) -> (Self, Vec<String>) {
+    /// The plan for a region: the built-in files, the fetched schedules
+    /// of the season `now` is in, if `cache_dir` has them, the user's own
+    /// files in `config_dir/bandplan.d` (one of a built-in file's name
+    /// takes its place) and the bookmarks. Problems are told, never fatal.
+    pub fn load(
+        region: u8,
+        config_dir: &Path,
+        cache_dir: &Path,
+        now: UtcTime,
+    ) -> (Self, Vec<String>) {
         let mut problems = Vec::new();
         let mut texts: BTreeMap<String, String> = BUILTIN
             .iter()
@@ -81,6 +90,23 @@ impl Plan {
             }
         }
 
+        // Who is on the air when, if it has been fetched.
+        let schedules = cache_dir.join(EIBI_DIR).join(eibi::file_name(now));
+        match std::fs::read(&schedules) {
+            Ok(bytes) => {
+                let (stations, _) = eibi::parse(&eibi::decode(&bytes));
+                files.insert(
+                    0,
+                    PlanFile {
+                        stations,
+                        ..PlanFile::default()
+                    },
+                );
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => problems.push(format!("{}: {err}", schedules.display())),
+        }
+
         let (bookmarks, problem) = Bookmarks::load(&config_dir.join(BOOKMARKS_FILE));
         problems.extend(problem);
         files.push(PlanFile {
@@ -105,7 +131,29 @@ impl Plan {
             .filter(move |band| band.hi_hz > lo_hz && band.lo_hz < hi_hz)
     }
 
-    /// The stations in a range, edges included, by frequency.
+    /// The stations in a range that are on the air at a moment, each as
+    /// it is to be shown then, and each name once on a frequency however
+    /// many of its transmissions the schedules list.
+    pub fn on_air(&self, lo_hz: f64, hi_hz: f64, now: UtcTime) -> Vec<Station> {
+        let mut shown: Vec<Station> = Vec::new();
+        for station in self.stations_in(lo_hz, hi_hz) {
+            if !station.on_air(now) {
+                continue;
+            }
+            let twice = shown
+                .iter()
+                .rev()
+                .take_while(|earlier| earlier.freq_hz == station.freq_hz)
+                .any(|earlier| earlier.name == station.name);
+            if !twice {
+                shown.push(station.at(now));
+            }
+        }
+        shown
+    }
+
+    /// The stations in a range, edges included, by frequency: all that
+    /// are known, on the air or not.
     pub fn stations_in(&self, lo_hz: f64, hi_hz: f64) -> &[Station] {
         let first = self.stations.partition_point(|s| s.freq_hz < lo_hz);
         let end = self.stations.partition_point(|s| s.freq_hz <= hi_hz);
@@ -125,10 +173,12 @@ impl Plan {
         self.band_at(freq_hz)?.segment_at(freq_hz)
     }
 
-    /// The station nearest a frequency, no further off than `within_hz`.
-    pub fn station_near(&self, freq_hz: f64, within_hz: f64) -> Option<&Station> {
+    /// The station on the air nearest a frequency, no further off than
+    /// `within_hz`.
+    pub fn station_near(&self, freq_hz: f64, within_hz: f64, now: UtcTime) -> Option<&Station> {
         self.stations_in(freq_hz - within_hz, freq_hz + within_hz)
             .iter()
+            .filter(|station| station.on_air(now))
             .min_by(|a, b| {
                 (a.freq_hz - freq_hz)
                     .abs()
@@ -151,18 +201,23 @@ impl Plan {
         }
     }
 
-    /// The station next above or below a frequency.
-    pub fn next_station(&self, freq_hz: f64, up: bool) -> Option<&Station> {
+    /// The station on the air next above or below a frequency.
+    pub fn next_station(&self, freq_hz: f64, up: bool, now: UtcTime) -> Option<&Station> {
         if up {
             let index = self
                 .stations
                 .partition_point(|s| s.freq_hz <= freq_hz + SAME_HZ);
-            self.stations.get(index)
+            self.stations[index..]
+                .iter()
+                .find(|station| station.on_air(now))
         } else {
             let index = self
                 .stations
                 .partition_point(|s| s.freq_hz < freq_hz - SAME_HZ);
-            index.checked_sub(1).and_then(|i| self.stations.get(i))
+            self.stations[..index]
+                .iter()
+                .rev()
+                .find(|station| station.on_air(now))
         }
     }
 
@@ -183,6 +238,9 @@ impl Plan {
 mod tests {
     use super::*;
     use crate::Kind;
+
+    /// A Monday, at noon.
+    const NOW: UtcTime = UtcTime(1_797_249_600);
 
     fn file(text: &str) -> PlanFile {
         PlanFile::parse(text).expect("parses")
@@ -260,7 +318,7 @@ mod tests {
     fn each_region_has_its_own_forty_metres() {
         let nowhere = Path::new("/nonexistent/hugin");
         let width = |region| {
-            let (plan, problems) = Plan::load(region, nowhere);
+            let (plan, problems) = Plan::load(region, nowhere, nowhere, NOW);
             assert_eq!(problems, Vec::<String>::new());
             let band = plan.band_at(7_100_000.0).expect("a band at 7.1 MHz");
             assert_eq!(band.name, "40 m");
@@ -310,14 +368,26 @@ mod tests {
         assert!(plan.next_band(3_000_000.0, false).is_none());
         assert!(plan.next_band(7_200_000.0, true).is_none());
 
-        assert_eq!(plan.next_station(7_000_000.0, true).unwrap().name, "WSPR");
-        assert_eq!(plan.next_station(7_038_600.0, true).unwrap().name, "FT8");
-        assert!(plan.next_station(7_074_000.0, true).is_none());
-        assert_eq!(plan.next_station(7_074_000.0, false).unwrap().name, "WSPR");
-        assert!(plan.next_station(7_038_600.0, false).is_none());
+        assert_eq!(
+            plan.next_station(7_000_000.0, true, NOW).unwrap().name,
+            "WSPR"
+        );
+        assert_eq!(
+            plan.next_station(7_038_600.0, true, NOW).unwrap().name,
+            "FT8"
+        );
+        assert!(plan.next_station(7_074_000.0, true, NOW).is_none());
+        assert_eq!(
+            plan.next_station(7_074_000.0, false, NOW).unwrap().name,
+            "WSPR"
+        );
+        assert!(plan.next_station(7_038_600.0, false, NOW).is_none());
 
-        assert_eq!(plan.station_near(7_074_300.0, 500.0).unwrap().name, "FT8");
-        assert!(plan.station_near(7_075_000.0, 500.0).is_none());
+        assert_eq!(
+            plan.station_near(7_074_300.0, 500.0, NOW).unwrap().name,
+            "FT8"
+        );
+        assert!(plan.station_near(7_075_000.0, 500.0, NOW).is_none());
     }
 
     #[test]
@@ -338,10 +408,13 @@ mod tests {
         std::fs::write(user.join("broken.toml"), "[[band]]\nname = 3\n").unwrap();
         std::fs::write(user.join("notes.txt"), "not a plan").unwrap();
 
-        let (plan, problems) = Plan::load(1, dir.path());
+        let (plan, problems) = Plan::load(1, dir.path(), dir.path(), NOW);
         assert_eq!(plan.band_at(7_050_000.0).unwrap().name, "my 40");
         assert!(plan.bands().iter().all(|band| band.name != "20 m"));
-        assert_eq!(plan.station_near(7_055_000.0, 1.0).unwrap().name, "club");
+        assert_eq!(
+            plan.station_near(7_055_000.0, 1.0, NOW).unwrap().name,
+            "club"
+        );
         // The broadcast bands, untouched, are still there.
         assert_eq!(plan.band_at(6_000_000.0).unwrap().name, "49 m");
         assert_eq!(problems.len(), 1, "{problems:?}");
@@ -358,12 +431,86 @@ mod tests {
             mode: Some("am".to_string()),
             kind: Kind::Other,
             note: String::new(),
+            schedule: None,
         });
         bookmarks.save().unwrap();
-        let (plan, problems) = Plan::load(1, dir.path());
+        let (plan, problems) = Plan::load(1, dir.path(), dir.path(), NOW);
         assert_eq!(problems, Vec::<String>::new());
-        let station = plan.station_near(6_070_000.0, 1.0).unwrap();
+        let station = plan.station_near(6_070_000.0, 1.0, NOW).unwrap();
         assert_eq!(station.kind, Kind::Bookmark);
+    }
+
+    #[test]
+    fn only_what_is_on_the_air_is_shown_and_stepped_to() {
+        let plan = Plan::from_files([file(
+            r#"
+            station = [
+              { freq = 6_000_000, name = "Morning", schedule = { time = "0600-0800" } },
+              { freq = 6_000_000, name = "Noon", schedule = { time = "1100-1300" } },
+              { freq = 6_000_000, name = "Noon", schedule = { time = "1100-1400", days = "Mo" } },
+              { freq = 6_010_000, name = "Weekend", schedule = { time = "0000-2400", days = "SaSu" } },
+              { freq = 6_020_000, name = "Always" },
+              { freq = 14_100_000, name = "NCDXF", kind = "beacon" },
+            ]
+            "#,
+        )]);
+        assert_eq!(NOW.date(), (2026, 12, 14));
+        let names = |now: UtcTime| -> Vec<String> {
+            plan.on_air(0.0, 30e6, now)
+                .into_iter()
+                .map(|station| station.name)
+                .collect()
+        };
+        // The beacon whose turn it is at noon sharp is the first.
+        assert_eq!(names(NOW), ["Noon", "Always", "NCDXF 4U1UN"]);
+        assert_eq!(names(NOW.plus(10)), ["Noon", "Always", "NCDXF VE8AT"]);
+        // Saturday morning.
+        let saturday = NOW.plus(5 * 86_400 - 5 * 3600);
+        assert_eq!(
+            names(saturday),
+            ["Morning", "Weekend", "Always", "NCDXF 4U1UN"]
+        );
+        assert_eq!(
+            plan.next_station(6_000_000.0, true, NOW).unwrap().name,
+            "Always"
+        );
+        assert_eq!(
+            plan.next_station(6_020_000.0, false, NOW).unwrap().name,
+            "Noon"
+        );
+        assert!(plan.station_near(6_010_000.0, 1.0, NOW).is_none());
+        // All of it is still known.
+        assert_eq!(plan.stations_in(0.0, 30e6).len(), 6);
+    }
+
+    #[test]
+    fn fetched_schedules_are_part_of_the_plan() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path().join(EIBI_DIR);
+        std::fs::create_dir_all(&cache).unwrap();
+        std::fs::write(
+            cache.join(eibi::file_name(NOW)),
+            b"kHz;Time;Days;ITU;Station;Lng;Target;Remarks;P;Start;Stop;
+              6070;1100-1300;;D;Channel 292;E;Eu;;1;;
+              6070;1300-1500;;D;R\xe1dio Later;E;Eu;;1;;
+",
+        )
+        .unwrap();
+        let (plan, problems) = Plan::load(1, Path::new("/nonexistent"), dir.path(), NOW);
+        assert_eq!(problems, Vec::<String>::new());
+        let on_air = plan.on_air(6_000_000.0, 6_100_000.0, NOW);
+        assert_eq!(on_air.len(), 1);
+        assert_eq!(on_air[0].name, "Channel 292");
+        assert_eq!(on_air[0].mode.as_deref(), Some("am"));
+        assert_eq!(plan.stations_in(6_070_000.0, 6_070_000.0).len(), 2);
+        // Another season's file is not this season's.
+        let (later, _) = Plan::load(
+            1,
+            Path::new("/nonexistent"),
+            dir.path(),
+            NOW.plus(200 * 86_400),
+        );
+        assert!(later.stations_in(6_070_000.0, 6_070_000.0).is_empty());
     }
 
     #[test]

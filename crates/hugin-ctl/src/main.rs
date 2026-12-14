@@ -1,10 +1,12 @@
 //! Command-line client for the Hugin engine: debugging, scripting and tests.
 
 mod bandplan;
+mod data;
 
 use anyhow::{Context, Result, bail};
 use bandplan::BandplanAction;
 use clap::{Parser, Subcommand};
+use data::DataAction;
 use hugin_client::{AudioDecoder, AudioOutput, Client, ServerEvent, write_wav};
 use hugin_proto::WindowKind;
 use hugin_proto::{
@@ -124,6 +126,12 @@ enum Action {
         region: u8,
         #[command(subcommand)]
         action: BandplanAction,
+    },
+    /// Fetch what Hugin knows from elsewhere: the season's broadcast
+    /// schedules. Needs no engine.
+    Data {
+        #[command(subcommand)]
+        action: DataAction,
     },
 }
 
@@ -246,14 +254,18 @@ fn print_channel(channel: &ChannelState) {
 async fn main() -> Result<()> {
     let args = Args::parse();
     // The one thing that is not about an engine.
-    if let Action::Bandplan { region, action } = args.action {
-        return bandplan::run(region, action);
+    match args.action {
+        Action::Bandplan { region, action } => return bandplan::run(region, action),
+        Action::Data { action } => return data::run(action),
+        _ => {}
     }
     let endpoint = args.connect.unwrap_or_else(Endpoint::default_unix);
     let (mut client, welcome) = Client::connect(&endpoint, "hugin-ctl").await?;
 
     match args.action {
-        Action::Bandplan { .. } => unreachable!("carried out before connecting"),
+        Action::Bandplan { .. } | Action::Data { .. } => {
+            unreachable!("carried out before connecting")
+        }
         Action::Hello => println!("{welcome:#?}"),
         Action::Stats { seconds } => {
             let first = engine_stats(&mut client).await?;

@@ -94,6 +94,8 @@ without more.
 Bands, their segments and labelled frequencies are data, never code. The
 `Plan` is made of layers, later ones winning:
 
+0. The EiBi broadcast schedules of the season, if they have been fetched
+   to `~/.cache/hugin/eibi/` (see "Fetched data" below).
 1. The files in `crates/hugin-bandplan/data/*.toml`, built in with
    `include_str!` (`BUILTIN`). A file with `region = N` is only used for
    that ITU region (`[annotations] region` in `gtk.toml`, `--region` in
@@ -111,8 +113,33 @@ the "Band plan" section of the panel, and in the status line. Actions:
 `bookmark-remove`, `plan-reload`. The engine and the protocol know nothing
 of it.
 
-Later stages (schedules, propagation, signal detection, identification)
-are outlined in the plan this came from; nothing of them exists yet.
+A `Station` may have a `schedule = { time = "0600-0800", days = "Mo-Fr" }`
+(UTC; `Schedule`, `UtcTime`). Only what is on the air is shown, listed and
+stepped to (`Plan::on_air`, `next_station`, `station_near` take the time);
+the client looks at the clock every ten seconds. The NCDXF beacon
+frequencies show the beacon whose turn it is (`ncdxf::on_air`, worked out
+from the clock alone). Time is always passed in, never read inside the
+crate's queries, so everything is testable at a fixed moment.
+
+Later stages (propagation, signal detection, identification) are outlined
+in the plan this came from; nothing of them exists yet.
+
+## Fetched data
+
+`hugin-data` is the only crate that uses the network, and the engine does
+not depend on it. So far it fetches one thing: the EiBi schedule file of
+the season (`EibiCache`: conditional GET, kept in `~/.cache/hugin/eibi/`,
+asked for again after a week). EiBi's author gives the lists free to use,
+copy and distribute; the server only offers plain HTTP.
+
+- `hugin-ctl data update [--force]`, `hugin-ctl data status`.
+- `hugin-gtk` fetches in the background at start when the file is missing
+  or old (`fetch = false` in `gtk.toml` turns that off; `--offline` does
+  for one run; the action `data-update` fetches now).
+- The GUI test scripts run with `--offline` and a cache directory of their
+  own, so they neither fetch nor show what was fetched.
+  `HUGIN_CACHE=DIR scripts/gui-screenshot.sh ...` shows from a cache.
+- A fetch must say nothing of the user: a generic User-Agent only.
 
 ## Crates (`crates/`)
 
@@ -147,8 +174,11 @@ are outlined in the plan this came from; nothing of them exists yet.
   from what the pure `spectrum_view/annotations.rs` lays out (band strip,
   station names, which label is under the pointer).
 - `hugin-ctl` — CLI client for debugging, scripting and tests.
-  `hugin-ctl bandplan at HZ | list | export DIR | check FILE` looks things
-  up in the band plan without an engine.
+  `hugin-ctl bandplan at HZ | list | export DIR | check FILE |
+  import-sdrpp FILE` looks things up in the band plan without an engine;
+  `hugin-ctl data update | status` fetches the broadcast schedules.
+- `hugin-data` — fetches and caches data from elsewhere (EiBi schedules)
+  over HTTP with `ureq`. Blocking; callers use a thread.
 - `hugin-bandplan` — what is known about frequencies: `Band`s with
   `Segment`s and `Station`s (labelled frequencies), read from TOML
   `PlanFile`s into a `Plan` that answers "what is at / in / next to".

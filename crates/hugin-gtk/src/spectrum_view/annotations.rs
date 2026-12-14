@@ -2,7 +2,7 @@
 //! Pure geometry: what is drawn from it is `BandOverlay`'s business.
 
 use super::view::View;
-use hugin_bandplan::{Kind, Plan, Station};
+use hugin_bandplan::{Kind, Plan, Station, UtcTime};
 
 /// Bands that lie over one another are drawn in this many lanes, one above
 /// the other; what still does not fit is left out.
@@ -104,12 +104,13 @@ pub fn label_rows(plot_height: f64) -> usize {
     ((room / LABEL_ROW).floor().max(0.0) as usize).min(LABEL_ROWS)
 }
 
-/// Lays out what `plan` knows of the frequencies in `view`, on a display
-/// `width` pixels wide with room for `rows` rows of labels. `measure`
-/// gives the width of a text in pixels.
+/// Lays out what `plan` knows of the frequencies in `view` and has on
+/// the air at `now`, on a display `width` pixels wide with room for
+/// `rows` rows of labels. `measure` gives the width of a text in pixels.
 pub fn lay_out(
     plan: &Plan,
     view: View,
+    now: UtcTime,
     width: f64,
     (bands, labels): (bool, bool),
     rows: usize,
@@ -123,7 +124,8 @@ pub fn lay_out(
         annotations.bars = bars(plan, view, width, measure);
     }
     if labels && rows > 0 {
-        annotations.labels = place_labels(plan, view, width, rows, measure);
+        let stations = plan.on_air(view.f_lo(), view.f_hi(), now);
+        annotations.labels = place_labels(stations, view, width, rows, measure);
     }
     annotations
 }
@@ -185,15 +187,21 @@ fn bars(plan: &Plan, view: View, width: f64, measure: &mut dyn FnMut(&str) -> f6
 }
 
 fn place_labels(
-    plan: &Plan,
+    mut candidates: Vec<Station>,
     view: View,
     width: f64,
     rows: usize,
     measure: &mut dyn FnMut(&str) -> f64,
 ) -> Vec<Placed> {
-    let mut candidates: Vec<&Station> = plan.stations_in(view.f_lo(), view.f_hi()).iter().collect();
-    // What the user marked comes first; the rest in order of frequency.
-    candidates.sort_by_key(|station| station.kind != Kind::Bookmark);
+    // Where names crowd, what the user marked comes first, then what the
+    // plan files name one by one, then the broadcasters of the fetched
+    // schedules, then the rest of those; each in order of frequency.
+    candidates.sort_by_key(|station| match (station.kind, &station.schedule) {
+        (Kind::Bookmark, _) => 0,
+        (_, None) => 1,
+        (Kind::Broadcast, Some(_)) => 2,
+        (_, Some(_)) => 3,
+    });
     candidates.truncate(MAX_CANDIDATES);
 
     let mut taken: Vec<Vec<(f64, f64)>> = vec![Vec::new(); rows];
@@ -221,7 +229,7 @@ fn place_labels(
                 left,
                 width: label_width,
                 row,
-                station: station.clone(),
+                station,
             });
         }
     }
@@ -233,6 +241,9 @@ fn place_labels(
 mod tests {
     use super::*;
     use hugin_bandplan::PlanFile;
+
+    /// A Monday, at noon.
+    const NOW: UtcTime = UtcTime(1_797_249_600);
 
     /// Seven pixels a letter.
     fn measure(text: &str) -> f64 {
@@ -273,7 +284,7 @@ mod tests {
     }
 
     fn laid(plan: &Plan, view: View, rows: usize) -> Annotations {
-        lay_out(plan, view, 1000.0, (true, true), rows, &mut measure)
+        lay_out(plan, view, NOW, 1000.0, (true, true), rows, &mut measure)
     }
 
     #[test]
@@ -392,9 +403,48 @@ mod tests {
     }
 
     #[test]
+    fn only_what_is_on_the_air_gets_a_name() {
+        let two = plan(
+            r#"
+            station = [
+              { freq = 7_010_000, name = "Morning", schedule = { time = "0600-0800" } },
+              { freq = 7_020_000, name = "Noon", schedule = { time = "1100-1300" } },
+            ]
+            "#,
+        );
+        let all = laid(&two, View::new(7_050_000.0, 100_000.0), 3);
+        assert_eq!(all.labels.len(), 1);
+        assert_eq!(all.labels[0].station.name, "Noon");
+    }
+
+    #[test]
+    fn what_the_plan_names_itself_is_not_crowded_out_by_schedules() {
+        let mut text = String::from("station = [\n");
+        for index in 0..30 {
+            text.push_str(&format!(
+                "{{ freq = {}, name = \"scheduled {index}\", kind = \"utility\", \
+                 schedule = {{ time = \"0000-2400\" }} }},\n",
+                7_000_000 + index * 300
+            ));
+        }
+        text.push_str("{ freq = 7_008_000, name = \"FT8\", kind = \"digital\" },\n]\n");
+        // One row, and thirty names that would each fill the place.
+        let all = laid(&plan(&text), View::new(7_005_000.0, 20_000.0), 1);
+        assert!(all.labels.iter().any(|label| label.station.name == "FT8"));
+    }
+
+    #[test]
     fn what_is_switched_off_is_not_laid_out() {
         let view = View::new(7_020_000.0, 100_000.0);
-        let none = lay_out(&crowded(), view, 1000.0, (false, false), 3, &mut measure);
+        let none = lay_out(
+            &crowded(),
+            view,
+            NOW,
+            1000.0,
+            (false, false),
+            3,
+            &mut measure,
+        );
         assert_eq!(none, Annotations::default());
         assert_eq!(label_rows(400.0), 3);
         assert_eq!(label_rows(LABEL_TOP + 2.0 * LANE_HEIGHT + LABEL_ROW), 1);

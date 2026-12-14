@@ -18,6 +18,9 @@ pub struct Settings {
     pub display: DisplaySettings,
     /// What of the band plan is shown, and for which region.
     pub annotations: AnnotationSettings,
+    /// Fetch the season's broadcast schedules (EiBi) when those at hand
+    /// are missing or more than a week old.
+    pub fetch: bool,
 }
 
 impl Default for Settings {
@@ -27,6 +30,7 @@ impl Default for Settings {
             levels_chosen: false,
             display: DisplaySettings::default(),
             annotations: AnnotationSettings::default(),
+            fetch: true,
         }
     }
 }
@@ -95,6 +99,7 @@ mod tests {
                 labels: true,
                 region: 2,
             },
+            fetch: false,
         };
         settings.save(&path).unwrap();
         assert_eq!(Settings::load(&path), settings);

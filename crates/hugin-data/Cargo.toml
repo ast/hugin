@@ -1,0 +1,15 @@
+[package]
+name = "hugin-data"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+hugin-bandplan.workspace = true
+ureq.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

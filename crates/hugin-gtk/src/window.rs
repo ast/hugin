@@ -18,8 +18,9 @@ use crate::status_bar::StatusBar;
 use crate::top_bar::{TopBar, TopBarAction};
 use gtk::prelude::*;
 use gtk::{gdk, glib};
-use hugin_bandplan::Plan;
+use hugin_bandplan::{Plan, UtcTime};
 use hugin_client::AudioOutput;
+use hugin_data::{EibiCache, Fetched};
 use hugin_proto::{AudioCodec, ChannelStatus, Endpoint, WindowKind};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::path::PathBuf;
@@ -58,6 +59,13 @@ pub struct Window {
     settings_path: PathBuf,
     /// What is known about frequencies: bands, stations, bookmarks.
     plan: RefCell<Rc<Plan>>,
+    /// Where a fetch of the schedules reports how it went.
+    fetched: async_channel::Sender<Result<Fetched, String>>,
+    /// A fetch is under way.
+    fetching: Cell<bool>,
+    /// The ten seconds the band plan was last shown for: the beacons
+    /// change with them, and stations come and go by the minute.
+    plan_shown_at: Cell<i64>,
     /// Rows received while the levels were still to be fitted.
     rows_seen: Cell<u32>,
     /// Changed settings are waiting to be written.
@@ -104,6 +112,7 @@ impl Window {
             eprintln!("hugin-gtk: {problem}");
         }
 
+        let (fetched, fetches) = async_channel::unbounded();
         let window = Rc::new(Window {
             app: app.clone(),
             actions: OnceCell::new(),
@@ -119,6 +128,9 @@ impl Window {
             settings: Cell::new(settings),
             settings_path,
             plan: RefCell::new(Rc::default()),
+            fetched,
+            fetching: Cell::new(false),
+            plan_shown_at: Cell::new(0),
             rows_seen: Cell::new(0),
             save_pending: Cell::new(false),
             _audio: audio,
@@ -210,6 +222,19 @@ impl Window {
                 }
             }
         ));
+
+        glib::spawn_future_local(glib::clone!(
+            #[weak]
+            window,
+            async move {
+                while let Ok(outcome) = fetches.recv().await {
+                    window.on_fetched(outcome);
+                }
+            }
+        ));
+        if settings.fetch {
+            window.fetch_schedules(false);
+        }
 
         window.save_periodically();
         window.watch_audio();
@@ -318,7 +343,12 @@ impl Window {
     /// Reads the band plan for the region in the settings, and shows it.
     fn load_plan(&self) {
         let region = self.settings.get().annotations.region;
-        let (plan, problems) = Plan::load(region, &self.config_dir());
+        let (plan, problems) = Plan::load(
+            region,
+            &self.config_dir(),
+            &hugin_bandplan::cache_dir(),
+            UtcTime::now(),
+        );
         for problem in problems {
             eprintln!("hugin-gtk: band plan: {problem}");
         }
@@ -338,16 +368,66 @@ impl Window {
         let plan = self.plan.borrow();
         let tuned = self.tuned_hz();
         let here = tuned.map(|hz| plan.describe(hz)).unwrap_or_default();
+        let now = UtcTime::now();
+        self.plan_shown_at.set(now.0.div_euclid(10));
         let stations = self
             .view
             .shown_hz()
-            .map_or(&[][..], |(lo, hi)| plan.stations_in(lo, hi));
+            .map(|(lo, hi)| plan.on_air(lo, hi, now))
+            .unwrap_or_default();
         self.panel.show_plan(
             &here,
-            stations,
+            &stations,
             tuned.is_some(),
             self.settings.get().annotations,
         );
+    }
+
+    /// Shows the band plan as it is at this time of day, if that is not
+    /// what is shown: every ten seconds, when the beacons change.
+    fn keep_plan_current(&self) {
+        let now = UtcTime::now();
+        if now.0.div_euclid(10) != self.plan_shown_at.get() {
+            self.view.refresh_plan();
+            self.show_plan();
+        }
+    }
+
+    /// Fetches the season's broadcast schedules in the background, if
+    /// those at hand are missing or old, or `anyway`. Never when started
+    /// with `--offline`.
+    pub(super) fn fetch_schedules(&self, anyway: bool) {
+        if self.args.offline {
+            if anyway {
+                eprintln!("hugin-gtk: started with --offline: nothing is fetched");
+            }
+            return;
+        }
+        let cache = EibiCache::new(&hugin_bandplan::cache_dir(), UtcTime::now());
+        if self.fetching.get() || (!anyway && cache.is_fresh()) {
+            return;
+        }
+        self.fetching.set(true);
+        let report = self.fetched.clone();
+        std::thread::spawn(move || {
+            let _ = report.send_blocking(cache.update());
+        });
+    }
+
+    fn on_fetched(&self, outcome: Result<Fetched, String>) {
+        self.fetching.set(false);
+        match outcome {
+            Ok(fetched) if fetched.changed => {
+                eprintln!(
+                    "hugin-gtk: fetched the schedules of {} transmissions to {}",
+                    fetched.stations,
+                    fetched.path.display()
+                );
+                self.load_plan();
+            }
+            Ok(_) => {}
+            Err(reason) => eprintln!("hugin-gtk: no new schedules: {reason}"),
+        }
     }
 
     fn show_status(&self) {
@@ -677,7 +757,8 @@ impl Window {
     }
 
     /// Looks at the sound card once a second, so that the status line
-    /// tells when it fails or the sound breaks up.
+    /// tells when it fails or the sound breaks up, and at the clock, for
+    /// what the band plan shows.
     fn watch_audio(self: &Rc<Self>) {
         glib::timeout_add_seconds_local(
             1,
@@ -690,6 +771,7 @@ impl Window {
                     if window.session.check_audio() {
                         window.show_status();
                     }
+                    window.keep_plan_current();
                     glib::ControlFlow::Continue
                 }
             ),

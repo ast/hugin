@@ -82,6 +82,12 @@ impl SpectrumView {
         self.imp().set_plan(plan);
     }
 
+    /// Brings what is shown of the band plan up to the time of day:
+    /// stations come on the air and leave it.
+    pub fn refresh_plan(&self) {
+        self.imp().lay_out();
+    }
+
     /// Sets what of the band plan is shown.
     pub fn set_annotations(&self, shown: AnnotationSettings) {
         self.imp().set_shown(shown);

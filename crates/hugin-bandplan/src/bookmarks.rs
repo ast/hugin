@@ -97,6 +97,7 @@ mod tests {
             mode: Some("usb".to_string()),
             kind: Kind::Other,
             note: String::new(),
+            schedule: None,
         }
     }
 

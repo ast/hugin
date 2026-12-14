@@ -8,11 +8,15 @@
 mod band;
 mod bookmarks;
 mod builtin;
+pub mod eibi;
 mod kind;
+pub mod ncdxf;
 mod plan;
 mod plan_file;
+mod schedule;
 mod segment;
 mod station;
+mod utc_time;
 
 use std::path::PathBuf;
 
@@ -22,14 +26,31 @@ pub use builtin::BUILTIN;
 pub use kind::Kind;
 pub use plan::Plan;
 pub use plan_file::PlanFile;
+pub use schedule::Schedule;
 pub use segment::Segment;
 pub use station::Station;
+pub use utc_time::UtcTime;
 
 /// The directory of the user's own band plan files, inside `config_dir`.
 pub const USER_DIR: &str = "bandplan.d";
 
 /// The file of bookmarks, inside `config_dir`.
 pub const BOOKMARKS_FILE: &str = "bookmarks.toml";
+
+/// The directory of fetched EiBi schedule files, inside `cache_dir`.
+pub const EIBI_DIR: &str = "eibi";
+
+/// Where what Hugin has fetched is kept: `$XDG_CACHE_HOME/hugin`, or
+/// `~/.cache/hugin`. Anything in it may be thrown away.
+pub fn cache_dir() -> PathBuf {
+    let base = std::env::var_os("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .unwrap_or_else(|| {
+            PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".cache")
+        });
+    base.join("hugin")
+}
 
 /// Hugin's configuration directory: `$XDG_CONFIG_HOME/hugin`, or
 /// `~/.config/hugin`. The same place the GTK client finds through GLib.

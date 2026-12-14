@@ -65,6 +65,11 @@ pub struct Args {
     #[arg(long)]
     pub no_audio: bool,
 
+    /// Fetch nothing from the internet: no broadcast schedules, whatever
+    /// the settings say.
+    #[arg(long)]
+    pub offline: bool,
+
     /// Audio coding. Defaults to pcm over a Unix socket and opus over TCP.
     #[arg(long, value_enum)]
     pub codec: Option<Codec>,

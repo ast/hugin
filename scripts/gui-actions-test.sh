@@ -31,6 +31,8 @@ trap cleanup EXIT
 
 export XDG_RUNTIME_DIR=$runtime
 export XDG_CONFIG_HOME=$runtime/config
+# Nothing fetched earlier is shown, and nothing is fetched.
+export XDG_CACHE_HOME=$runtime/cache
 unset WAYLAND_DISPLAY DISPLAY SWAYSOCK
 printf 'output HEADLESS-1 resolution 1280x720\ndefault_border none\n' > "$runtime/sway.conf"
 
@@ -45,7 +47,7 @@ for _ in $(seq 1 50); do
 done
 export WAYLAND_DISPLAY=wayland-1 GDK_BACKEND=wayland
 
-client() { target/debug/hugin-gtk --connect "$socket" --no-audio "$@"; }
+client() { target/debug/hugin-gtk --connect "$socket" --no-audio --offline "$@"; }
 ctl() { target/debug/hugin-ctl --connect "$socket" "$@"; }
 act() { gapplication action se.hugin.Gtk "$@"; sleep 0.4; }
 channel() { ctl channel list | head -1; }
