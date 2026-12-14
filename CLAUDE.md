@@ -123,12 +123,8 @@ list, a script): `Window::tune_to`. The rule, from `retune.rs`:
 
 - A frequency within four tenths of the sample rate of the receiver's
   centre (`REACH`) is tuned without touching the receiver.
-- For one further off the receiver is moved so that the frequency lies a
-  quarter of the sample rate from the new centre (`PLACE`): clear of the
-  centre, with its DC spike, and of the edges. It lies on the side it was
-  approached from, so that going on the same way there is most of a band
-  ahead. The centre is a whole number of kilohertz, within what the
-  receiver can be set to.
+- For one further off the receiver is centred on the frequency, as far
+  as it can be set there.
 - The view is left alone if the frequency is in it, and centred on it
   (zoom kept) if not: `SpectrumView::show_tuned`. When the receiver was
   moved for the frequency, the view stays on the frequency and does not

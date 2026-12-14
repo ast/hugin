@@ -738,9 +738,8 @@ impl Window {
         self.view.show_tuned(freq_hz, receiver_moved);
     }
 
-    /// Goes to a band: tunes to its middle, by the same rule as any
-    /// tuning, and shows the whole of it, as far as the receiver's width
-    /// allows.
+    /// Goes to a band: tunes to its middle, as any tuning does, and
+    /// shows the whole of it, as far as the receiver's width allows.
     fn go_to_band(&self, lo_hz: f64, hi_hz: f64) {
         let middle = ((lo_hz + hi_hz) / 2.0 / 1000.0).round() * 1000.0;
         self.tune_to(middle);
