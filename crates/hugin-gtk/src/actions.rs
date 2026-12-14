@@ -31,12 +31,17 @@ pub struct ActionStatus {
     pub panel: bool,
     pub streaming: bool,
     pub muted: bool,
+    /// The band strip and the station names are shown.
+    pub bands: bool,
+    pub labels: bool,
     pub has_channel: bool,
     pub has_device: bool,
 }
 
 /// Actions that need a channel to act on.
-const NEED_CHANNEL: [&str; 8] = [
+const NEED_CHANNEL: [&str; 10] = [
+    "bookmark-add",
+    "bookmark-remove",
     "tune-step",
     "center-on-channel",
     "view-channel",
@@ -48,7 +53,9 @@ const NEED_CHANNEL: [&str; 8] = [
 ];
 
 /// Actions that need an open receiver.
-const NEED_DEVICE: [&str; 8] = [
+const NEED_DEVICE: [&str; 10] = [
+    "band-step",
+    "station-step",
     "tune",
     "tune-here",
     "center",
@@ -123,6 +130,8 @@ impl Actions {
         set("panel", status.panel.to_variant());
         set("stream", status.streaming.to_variant());
         set("mute", status.muted.to_variant());
+        set("bands", status.bands.to_variant());
+        set("labels", status.labels.to_variant());
         for (names, enabled) in [
             (NEED_CHANNEL, status.has_channel),
             (NEED_DEVICE, status.has_device),

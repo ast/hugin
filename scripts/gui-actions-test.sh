@@ -121,6 +121,30 @@ act mode "'usb'"; act preset "'2.7k'"; act decay 30.0
 act menu; sleep 0.6; shot menu
 act focus-display
 
+# The band plan: stepping through known frequencies and bands, switching
+# what is drawn, and bookmarks, which are kept in a file.
+state_of() {
+    gdbus call --session --dest se.hugin.Gtk --object-path /se/hugin/Gtk \
+        --method org.gtk.Actions.Describe "$1"
+}
+act tune 7040000.0
+act station-step 1;                 expect "station-step up"     "7047500 Hz"
+act station-step "int32 -1";        expect "station-step down"   "7038600 Hz"
+act band-step 1;                    expect "band-step up"        "7200000 Hz"
+act band-step "int32 -1";           expect "band-step down"      "7000000 Hz"
+state_of bands | grep -q true && echo "ok    the band strip starts shown" || { echo "FAIL  bands is not on"; failed=1; }
+act bands
+state_of bands | grep -q false && echo "ok    bands switched off" || { echo "FAIL  bands still on"; failed=1; }
+act bands; act labels; act labels
+bookmarks="$XDG_CONFIG_HOME/hugin/bookmarks.toml"
+act tune 7123000.0; act bookmark-add "'test net'"
+grep -q 'test net' "$bookmarks" 2>/dev/null && echo "ok    bookmark-add" || { echo "FAIL  no bookmark in $bookmarks"; failed=1; }
+act tune 7100000.0; act station-step 1
+                                    expect "a bookmark is a station" "7123000 Hz"
+act view-all; shot plan
+act bookmark-remove
+grep -q 'test net' "$bookmarks" 2>/dev/null && { echo "FAIL  bookmark-remove left it"; failed=1; } || echo "ok    bookmark-remove"
+
 # A second start brings up the first and goes away; another name runs beside it.
 if client 2> "$runtime/second.log"; then
     grep -q "already running" "$runtime/second.log" && echo "ok    a second start defers to the first" || { echo "FAIL  second start said nothing"; failed=1; }

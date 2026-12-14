@@ -63,6 +63,21 @@ pub enum Act {
     /// Change the volume by so many hundredths.
     VolumeStep(i32),
     Mute(bool),
+    /// Show or hide the strip of bands on the display.
+    Bands(bool),
+    /// Show or hide the names of known frequencies on the display.
+    Labels(bool),
+    /// Tune to the beginning of the band so many bands up or down.
+    BandStep(i32),
+    /// Tune to the known frequency so many up or down, in its mode.
+    StationStep(i32),
+    /// Bookmark the channel's frequency and mode under a name; without a
+    /// name, under its frequency.
+    BookmarkAdd(String),
+    /// Remove the bookmark at the channel's frequency.
+    BookmarkRemove,
+    /// Read the band plan files again.
+    PlanReload,
     /// Bring up the display's menu, at the pointer or in the middle.
     Menu,
     /// Give the display the keyboard.
@@ -309,6 +324,48 @@ pub const ACTIONS: &[ActionSpec] = &[
     ),
     spec("mute", Param::None, State::Switch, "No sound"),
     spec(
+        "bands",
+        Param::None,
+        State::Switch,
+        "Show the strip of bands on the display",
+    ),
+    spec(
+        "labels",
+        Param::None,
+        State::Switch,
+        "Show the names of known frequencies on the display",
+    ),
+    spec(
+        "band-step",
+        Param::Int,
+        State::None,
+        "Tune to the beginning of the band so many bands up or down",
+    ),
+    spec(
+        "station-step",
+        Param::Int,
+        State::None,
+        "Tune to the known frequency so many up or down, in its mode",
+    ),
+    spec(
+        "bookmark-add",
+        Param::Text,
+        State::None,
+        "Bookmark the channel under a name; '' names it by its frequency",
+    ),
+    spec(
+        "bookmark-remove",
+        Param::None,
+        State::None,
+        "Remove the bookmark at the channel's frequency",
+    ),
+    spec(
+        "plan-reload",
+        Param::None,
+        State::None,
+        "Read the band plan files again",
+    ),
+    spec(
         "menu",
         Param::None,
         State::None,
@@ -378,6 +435,13 @@ impl Act {
             "volume" => float().map(Act::Volume),
             "volume-step" => int().map(Act::VolumeStep),
             "mute" => on().map(Act::Mute),
+            "bands" => on().map(Act::Bands),
+            "labels" => on().map(Act::Labels),
+            "band-step" => int().map(Act::BandStep),
+            "station-step" => int().map(Act::StationStep),
+            "bookmark-add" => text().map(Act::BookmarkAdd),
+            "bookmark-remove" => plain(Act::BookmarkRemove),
+            "plan-reload" => plain(Act::PlanReload),
             "menu" => plain(Act::Menu),
             "focus-display" => plain(Act::FocusDisplay),
             "quit" => plain(Act::Quit),

@@ -21,6 +21,7 @@ hugin-dev-airspyhf = { path = "crates/hugin-dev-airspyhf" }
 hugin-plugin-api = { path = "crates/hugin-plugin-api" }
 hugin-demod = { path = "crates/hugin-demod" }
 hugin-plugins = { path = "crates/hugin-plugins" }
+hugin-bandplan = { path = "crates/hugin-bandplan" }
 
 anyhow = "1"
 arc-swap = "1"

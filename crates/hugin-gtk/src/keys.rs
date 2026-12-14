@@ -65,6 +65,13 @@ const DISPLAY: &[(&str, &str)] = &[
     ("t", "app.tune-here"),
     ("f", "app.fit-levels"),
     ("m", "app.mute"),
+    ("b", "app.bands"),
+    ("n", "app.labels"),
+    ("period", "app.station-step(1)"),
+    ("comma", "app.station-step(-1)"),
+    ("greater", "app.band-step(1)"),
+    ("less", "app.band-step(-1)"),
+    ("<Control>d", "app.bookmark-add('')"),
     ("Menu", "app.menu"),
     ("<Shift>F10", "app.menu"),
 ];

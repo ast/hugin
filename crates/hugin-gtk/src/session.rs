@@ -608,6 +608,8 @@ impl Session {
                 sample_rate: device.sample_rate,
                 streaming: device.streaming,
             }),
+            // Known to the window, which has the band plan.
+            band: String::new(),
             out_of_band: self
                 .channel()
                 .is_some_and(|channel| channel.status == ChannelStatus::OutOfBand),

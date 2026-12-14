@@ -1,3 +1,5 @@
+use super::annotations::{self, Annotations};
+use super::band_overlay::{BandModel, BandOverlay};
 use super::edge::Edge;
 use super::gl_loader::load_gl;
 use super::marker::Marker;
@@ -5,9 +7,11 @@ use super::renderer::Renderer;
 use super::scales::{ScaleOverlay, Scales};
 use super::view::View;
 use super::view_action::ViewAction;
+use crate::annotation_settings::AnnotationSettings;
 use crate::display_settings::DisplaySettings;
 use gtk::subclass::prelude::*;
 use gtk::{gdk, glib, prelude::*};
+use hugin_bandplan::Plan;
 use hugin_proto::SpectrumFrame;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -51,6 +55,8 @@ pub(super) enum Zone {
     Edge(Edge),
     /// The level labels: moves the level scale.
     Levels,
+    /// The name of a known frequency: a click tunes to it.
+    Label(usize),
     /// Anywhere else: pans in frequency, and a click tunes.
     Band,
 }
@@ -58,10 +64,25 @@ pub(super) enum Zone {
 /// What the press in progress began as.
 #[derive(Debug, Clone, Copy)]
 enum Press {
-    Split { y: f64 },
-    Levels { display: DisplaySettings },
-    Edge { edge: Edge, x: f64 },
-    Band { view: View, x: f64 },
+    Split {
+        y: f64,
+    },
+    Levels {
+        display: DisplaySettings,
+    },
+    Edge {
+        edge: Edge,
+        x: f64,
+    },
+    Band {
+        view: View,
+        x: f64,
+    },
+    /// On the label of this number; dragging from it still pans.
+    Label {
+        view: View,
+        index: usize,
+    },
 }
 
 /// The zone at a pointer position, given the height of the plot and where
@@ -102,6 +123,13 @@ pub(super) fn pointed_at(view: View, x: f64, width: f64) -> f64 {
 pub struct SpectrumView {
     pub(super) area: gtk::GLArea,
     scales: ScaleOverlay,
+    bands: BandOverlay,
+    /// What is known about frequencies.
+    plan: RefCell<Rc<Plan>>,
+    /// What of it is shown.
+    shown: Cell<AnnotationSettings>,
+    /// Where it is drawn, for the view as it is now.
+    annotations: RefCell<Rc<Annotations>>,
     renderer: RefCell<Option<Renderer>>,
     pub(super) view: Cell<Option<View>>,
     /// Centre frequency and sample rate of the receiver, in Hz.
@@ -140,11 +168,13 @@ impl ObjectImpl for SpectrumView {
             .set_allowed_apis(gdk::GLAPI::GL | gdk::GLAPI::GLES);
         self.area.set_hexpand(true);
         self.area.set_vexpand(true);
-        // The overlay only draws; the pointer belongs to this widget.
+        // The overlays only draw; the pointer belongs to this widget.
         self.scales.set_can_target(false);
+        self.bands.set_can_target(false);
         let stack = gtk::Overlay::new();
         stack.set_child(Some(&self.area));
         stack.add_overlay(&self.scales);
+        stack.add_overlay(&self.bands);
         obj.append(&stack);
 
         self.area.connect_realize(glib::clone!(
@@ -177,7 +207,7 @@ impl ObjectImpl for SpectrumView {
             obj,
             move |_, _, _| {
                 let imp = obj.imp();
-                imp.update_scales();
+                imp.lay_out();
                 imp.emit(ViewAction::ViewChanged);
             }
         ));
@@ -275,12 +305,52 @@ impl SpectrumView {
         let view = self.view.get()?;
         let markers = self.markers.borrow();
         let selected = markers.iter().find(|marker| marker.selected)?;
-        let x_of = |freq_hz: f64| (freq_hz - view.f_lo()) / view.span_hz * self.width();
+        let x_of = |freq_hz: f64| view.x_of(freq_hz) * self.width();
         Some((x_of(selected.low_hz), x_of(selected.high_hz)))
     }
 
     fn zone(&self, x: f64, y: f64) -> Zone {
-        zone_at(x, y, self.plot_height(), self.passband_edges())
+        match zone_at(x, y, self.plot_height(), self.passband_edges()) {
+            // A name lies on top of what only pans.
+            zone @ (Zone::Band | Zone::Levels) => self
+                .annotations
+                .borrow()
+                .label_at(x, y)
+                .map_or(zone, Zone::Label),
+            zone => zone,
+        }
+    }
+
+    pub(super) fn set_plan(&self, plan: Rc<Plan>) {
+        self.plan.replace(plan);
+        self.lay_out();
+    }
+
+    pub(super) fn set_shown(&self, shown: AnnotationSettings) {
+        if self.shown.replace(shown) != shown {
+            self.lay_out();
+        }
+    }
+
+    /// Works out where the band plan is drawn, for the view, the size and
+    /// the plan as they are now, and shows it.
+    fn lay_out(&self) {
+        let shown = self.shown.get();
+        let annotations = match self.view.get() {
+            Some(view) => annotations::lay_out(
+                &self.plan.borrow(),
+                view,
+                self.area.width() as f64,
+                (shown.bands, shown.labels),
+                annotations::label_rows(self.plot_height()),
+                &mut |text| self.bands.measure(text),
+            ),
+            None => Annotations::default(),
+        };
+        if **self.annotations.borrow() != annotations {
+            self.annotations.replace(Rc::new(annotations));
+        }
+        self.update_scales();
     }
 
     /// Widest span the view may be zoomed out to.
@@ -293,7 +363,7 @@ impl SpectrumView {
     fn set_view(&self, view: View) {
         self.view.set(Some(view));
         self.area.queue_render();
-        self.update_scales();
+        self.lay_out();
         self.emit(ViewAction::ViewChanged);
     }
 
@@ -333,7 +403,8 @@ impl SpectrumView {
             renderer.set_decay(display.decay());
         }
         self.area.queue_render();
-        self.update_scales();
+        // The split decides how many rows of names there is room for.
+        self.lay_out();
     }
 
     /// A change of scale or layout made on the display itself.
@@ -393,15 +464,34 @@ impl SpectrumView {
         }
     }
 
-    /// Hands the overlay what it should show. Cheap to call: the overlay
-    /// only redraws if something on it changed.
+    /// Hands the overlays what they should show. Cheap to call: an
+    /// overlay only redraws if something on it changed.
     fn update_scales(&self) {
         let (low, high) = self.display.get().spectrum_db();
+        let pointer = self.pointer.get();
         self.scales.set(Scales {
             view: self.view.get(),
             db_range: (low.round() as i32, high.round() as i32),
             plot_height: self.plot_height(),
-            pointer_x: self.pointer.get().map(|(x, _)| x),
+            pointer_x: pointer.map(|(x, _)| x),
+        });
+
+        let hover = pointer.and_then(|(x, y)| match self.zone(x, y) {
+            Zone::Label(index) => Some(index),
+            _ => None,
+        });
+        let here = match (pointer, self.view.get()) {
+            (Some((x, _)), Some(view)) => {
+                self.plan.borrow().describe(view.freq_at(x / self.width()))
+            }
+            _ => String::new(),
+        };
+        self.bands.set(BandModel {
+            annotations: self.annotations.borrow().clone(),
+            plot_height: self.plot_height(),
+            pointer,
+            hover,
+            here,
         });
     }
 
@@ -413,6 +503,7 @@ impl SpectrumView {
             Zone::Split => Some("row-resize"),
             Zone::Edge(_) => Some("ew-resize"),
             Zone::Levels => Some("ns-resize"),
+            Zone::Label(_) => Some("pointer"),
             Zone::Band => None,
         });
         self.obj().set_cursor_from_name(cursor);
@@ -541,6 +632,7 @@ impl SpectrumView {
             Zone::Levels => Some(Press::Levels {
                 display: self.display.get(),
             }),
+            Zone::Label(index) => self.view.get().map(|view| Press::Label { view, index }),
             Zone::Band => self.view.get().map(|view| Press::Band { view, x }),
         };
         self.press.set(press);
@@ -566,7 +658,7 @@ impl SpectrumView {
                     self.emit(ViewAction::PassbandEdge { edge, freq_hz });
                 }
             }
-            Some(Press::Band { mut view, .. }) => {
+            Some(Press::Band { mut view, .. } | Press::Label { mut view, .. }) => {
                 if dx.abs() < CLICK_SLOP && dy.abs() < CLICK_SLOP {
                     return;
                 }
@@ -578,12 +670,31 @@ impl SpectrumView {
     }
 
     fn drag_end(&self, dx: f64, dy: f64) {
-        // A press without movement is a click, which tunes.
-        if let Some(Press::Band { view, x }) = self.press.take()
-            && dx.abs() < CLICK_SLOP
-            && dy.abs() < CLICK_SLOP
-        {
-            self.emit(ViewAction::Tune(pointed_at(view, x, self.width())));
+        // A press without movement is a click, which tunes: to the place,
+        // or to what the name clicked on stands for.
+        let press = self.press.take();
+        if dx.abs() >= CLICK_SLOP || dy.abs() >= CLICK_SLOP {
+            return;
+        }
+        match press {
+            Some(Press::Band { view, x }) => {
+                self.emit(ViewAction::Tune(pointed_at(view, x, self.width())));
+            }
+            Some(Press::Label { index, .. }) => {
+                let station = self
+                    .annotations
+                    .borrow()
+                    .labels
+                    .get(index)
+                    .map(|label| label.station.clone());
+                if let Some(station) = station {
+                    self.emit(ViewAction::Station {
+                        freq_hz: station.freq_hz,
+                        mode: station.mode,
+                    });
+                }
+            }
+            _ => {}
         }
     }
 }

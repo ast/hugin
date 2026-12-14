@@ -1,6 +1,7 @@
 //! What the client remembers between runs, kept in a TOML file in the
 //! user's configuration directory.
 
+use crate::annotation_settings::AnnotationSettings;
 use crate::display_settings::DisplaySettings;
 use gtk::glib;
 use serde::{Deserialize, Serialize};
@@ -15,6 +16,8 @@ pub struct Settings {
     /// the user. Until then they are fitted to the first signal seen.
     pub levels_chosen: bool,
     pub display: DisplaySettings,
+    /// What of the band plan is shown, and for which region.
+    pub annotations: AnnotationSettings,
 }
 
 impl Default for Settings {
@@ -23,6 +26,7 @@ impl Default for Settings {
             panel_revealed: true,
             levels_chosen: false,
             display: DisplaySettings::default(),
+            annotations: AnnotationSettings::default(),
         }
     }
 }
@@ -47,6 +51,7 @@ impl Settings {
         match toml::from_str::<Settings>(&text) {
             Ok(mut settings) => {
                 settings.display = settings.display.normalized();
+                settings.annotations = settings.annotations.normalized();
                 settings
             }
             Err(err) => {
@@ -84,6 +89,11 @@ mod tests {
                 waterfall_max_db: -60.0,
                 split: 0.45,
                 decay_db_per_s: 0.0,
+            },
+            annotations: AnnotationSettings {
+                bands: false,
+                labels: true,
+                region: 2,
             },
         };
         settings.save(&path).unwrap();

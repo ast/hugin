@@ -2,6 +2,7 @@
 //! with one receive channel to listen on.
 
 mod actions;
+mod annotation_settings;
 mod args;
 mod context_menu;
 mod display_settings;

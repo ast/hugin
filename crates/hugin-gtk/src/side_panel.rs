@@ -1,22 +1,26 @@
-//! The panel of settings beside the display, in three sections ordered by
-//! how often they are used: the channel being listened to, the receiver
-//! hardware, and the display.
+//! The panel of settings beside the display, in sections ordered by how
+//! often they are used: the channel being listened to, the band plan
+//! around it, the receiver hardware, and the display.
 
 mod channel_section;
 mod display_section;
 mod panel_action;
+mod plan_section;
 mod receiver_section;
 
 pub use panel_action::PanelAction;
 
+use crate::annotation_settings::AnnotationSettings;
 use crate::display_settings::DisplaySettings;
 use channel_section::ChannelSection;
 use display_section::DisplaySection;
 use gtk::glib;
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
+use hugin_bandplan::Station;
 use hugin_proto::{ChannelState, EngineState};
 use panel_action::ActionHandler;
+use plan_section::PlanSection;
 use receiver_section::ReceiverSection;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -44,6 +48,7 @@ mod imp {
     pub struct SidePanel {
         pub(super) revealer: gtk::Revealer,
         pub(super) channel: ChannelSection,
+        pub(super) plan: PlanSection,
         pub(super) receiver: ReceiverSection,
         pub(super) display: DisplaySection,
         pub(super) on_action: RefCell<Option<ActionHandler>>,
@@ -67,6 +72,7 @@ mod imp {
             sections.set_margin_end(10);
             sections.set_margin_top(8);
             sections.append(&section("Channel", &self.channel));
+            sections.append(&section("Band plan", &self.plan));
             sections.append(&section("Receiver", &self.receiver));
             sections.append(&section("Display", &self.display));
 
@@ -98,6 +104,7 @@ mod imp {
                 }
             ));
             self.channel.on_action(forward.clone());
+            self.plan.on_action(forward.clone());
             self.receiver.on_action(forward.clone());
             self.display.on_action(forward);
         }
@@ -141,6 +148,19 @@ impl SidePanel {
         imp.channel.show(channel, presets, active);
         imp.receiver.show(state.device.as_ref());
         imp.display.show_spectrum(&state.spectrum);
+    }
+
+    /// Shows the band plan around the channel: where it is tuned, in
+    /// words, the known frequencies in view, whether there is a channel,
+    /// and what of the plan is drawn on the display.
+    pub fn show_plan(
+        &self,
+        here: &str,
+        stations: &[Station],
+        has_channel: bool,
+        shown: AnnotationSettings,
+    ) {
+        self.imp().plan.show(here, stations, has_channel, shown);
     }
 
     /// Shows the scales and layout in use.

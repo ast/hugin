@@ -1,0 +1,172 @@
+# Other things worth knowing where to find: time signals, beacons, the dial
+# frequencies of the common digital modes, and some bands that are neither
+# amateur nor broadcast.
+
+name = "Time signals, beacons, digital modes and utility bands"
+
+station = [
+  # Time and standard frequency stations.
+  { freq = 17_200, name = "SAQ", mode = "cw", kind = "time", note = "Grimeton alternator, on a few days a year" },
+  { freq = 60_000, name = "MSF", mode = "cw", kind = "time", note = "UK time signal" },
+  { freq = 77_500, name = "DCF77", mode = "cw", kind = "time", note = "German time signal" },
+  { freq = 162_000, name = "ALS162", mode = "cw", kind = "time", note = "French time signal" },
+  { freq = 2_500_000, name = "WWV/BPM", mode = "am", kind = "time", note = "Time signal" },
+  { freq = 3_330_000, name = "CHU", mode = "usb", kind = "time", note = "Canadian time signal" },
+  { freq = 4_996_000, name = "RWM", mode = "cw", kind = "time", note = "Moscow time signal" },
+  { freq = 5_000_000, name = "WWV/BPM", mode = "am", kind = "time", note = "Time signal" },
+  { freq = 7_850_000, name = "CHU", mode = "usb", kind = "time", note = "Canadian time signal" },
+  { freq = 9_996_000, name = "RWM", mode = "cw", kind = "time", note = "Moscow time signal" },
+  { freq = 10_000_000, name = "WWV/BPM", mode = "am", kind = "time", note = "Time signal" },
+  { freq = 14_670_000, name = "CHU", mode = "usb", kind = "time", note = "Canadian time signal" },
+  { freq = 14_996_000, name = "RWM", mode = "cw", kind = "time", note = "Moscow time signal" },
+  { freq = 15_000_000, name = "WWV/BPM", mode = "am", kind = "time", note = "Time signal" },
+  { freq = 20_000_000, name = "WWV", mode = "am", kind = "time", note = "Time signal" },
+  { freq = 25_000_000, name = "WWV", mode = "am", kind = "time", note = "Time signal" },
+
+  # The NCDXF/IARU beacons: eighteen stations around the world take turns,
+  # ten seconds each, on every one of these.
+  { freq = 14_100_000, name = "NCDXF", mode = "cw", kind = "beacon", note = "International beacon project" },
+  { freq = 18_110_000, name = "NCDXF", mode = "cw", kind = "beacon", note = "International beacon project" },
+  { freq = 21_150_000, name = "NCDXF", mode = "cw", kind = "beacon", note = "International beacon project" },
+  { freq = 24_930_000, name = "NCDXF", mode = "cw", kind = "beacon", note = "International beacon project" },
+  { freq = 28_200_000, name = "NCDXF", mode = "cw", kind = "beacon", note = "International beacon project" },
+
+  # Dial frequencies (upper sideband) of FT8, FT4 and WSPR.
+  { freq = 474_200, name = "WSPR", mode = "usb", kind = "digital" },
+  { freq = 1_836_600, name = "WSPR", mode = "usb", kind = "digital" },
+  { freq = 1_840_000, name = "FT8", mode = "usb", kind = "digital" },
+  { freq = 3_568_600, name = "WSPR", mode = "usb", kind = "digital" },
+  { freq = 3_573_000, name = "FT8", mode = "usb", kind = "digital" },
+  { freq = 3_575_000, name = "FT4", mode = "usb", kind = "digital" },
+  { freq = 5_287_200, name = "WSPR", mode = "usb", kind = "digital" },
+  { freq = 5_357_000, name = "FT8", mode = "usb", kind = "digital" },
+  { freq = 7_038_600, name = "WSPR", mode = "usb", kind = "digital" },
+  { freq = 7_047_500, name = "FT4", mode = "usb", kind = "digital" },
+  { freq = 7_074_000, name = "FT8", mode = "usb", kind = "digital" },
+  { freq = 10_136_000, name = "FT8", mode = "usb", kind = "digital" },
+  { freq = 10_138_700, name = "WSPR", mode = "usb", kind = "digital" },
+  { freq = 10_140_000, name = "FT4", mode = "usb", kind = "digital" },
+  { freq = 14_074_000, name = "FT8", mode = "usb", kind = "digital" },
+  { freq = 14_080_000, name = "FT4", mode = "usb", kind = "digital" },
+  { freq = 14_095_600, name = "WSPR", mode = "usb", kind = "digital" },
+  { freq = 18_100_000, name = "FT8", mode = "usb", kind = "digital" },
+  { freq = 18_104_000, name = "FT4", mode = "usb", kind = "digital" },
+  { freq = 18_104_600, name = "WSPR", mode = "usb", kind = "digital" },
+  { freq = 21_074_000, name = "FT8", mode = "usb", kind = "digital" },
+  { freq = 21_094_600, name = "WSPR", mode = "usb", kind = "digital" },
+  { freq = 21_140_000, name = "FT4", mode = "usb", kind = "digital" },
+  { freq = 24_915_000, name = "FT8", mode = "usb", kind = "digital" },
+  { freq = 24_919_000, name = "FT4", mode = "usb", kind = "digital" },
+  { freq = 24_924_600, name = "WSPR", mode = "usb", kind = "digital" },
+  { freq = 28_074_000, name = "FT8", mode = "usb", kind = "digital" },
+  { freq = 28_124_600, name = "WSPR", mode = "usb", kind = "digital" },
+  { freq = 28_180_000, name = "FT4", mode = "usb", kind = "digital" },
+  { freq = 50_293_000, name = "WSPR", mode = "usb", kind = "digital" },
+  { freq = 50_313_000, name = "FT8", mode = "usb", kind = "digital" },
+  { freq = 50_318_000, name = "FT4", mode = "usb", kind = "digital" },
+
+  # Voice weather for aircraft, and other well-known utility stations.
+  { freq = 3_413_000, name = "Shannon VOLMET", mode = "usb", kind = "aero" },
+  { freq = 5_450_000, name = "RAF VOLMET", mode = "usb", kind = "aero" },
+  { freq = 5_505_000, name = "Shannon VOLMET", mode = "usb", kind = "aero" },
+  { freq = 8_957_000, name = "Shannon VOLMET", mode = "usb", kind = "aero" },
+  { freq = 11_253_000, name = "RAF VOLMET", mode = "usb", kind = "aero" },
+  { freq = 13_264_000, name = "Shannon VOLMET", mode = "usb", kind = "aero" },
+  { freq = 4_625_000, name = "UVB-76", mode = "usb", kind = "utility", note = "\"The Buzzer\"" },
+  { freq = 4_724_000, name = "HFGCS", mode = "usb", kind = "utility", note = "US Air Force" },
+  { freq = 8_992_000, name = "HFGCS", mode = "usb", kind = "utility", note = "US Air Force" },
+  { freq = 11_175_000, name = "HFGCS", mode = "usb", kind = "utility", note = "US Air Force" },
+  { freq = 15_016_000, name = "HFGCS", mode = "usb", kind = "utility", note = "US Air Force" },
+]
+
+[[band]]
+name = "NDB"
+lo = 283_500
+hi = 526_500
+kind = "beacon"
+
+# The aeronautical route bands on shortwave: aircraft over the oceans, in
+# upper sideband.
+[[band]]
+name = "Aero 3 MHz"
+lo = 2_850_000
+hi = 3_025_000
+kind = "aero"
+
+[[band]]
+name = "Aero 3.4 MHz"
+lo = 3_400_000
+hi = 3_500_000
+kind = "aero"
+
+[[band]]
+name = "Aero 4.7 MHz"
+lo = 4_650_000
+hi = 4_700_000
+kind = "aero"
+
+[[band]]
+name = "Aero 5.6 MHz"
+lo = 5_480_000
+hi = 5_680_000
+kind = "aero"
+
+[[band]]
+name = "Aero 6.6 MHz"
+lo = 6_525_000
+hi = 6_685_000
+kind = "aero"
+
+[[band]]
+name = "Aero 8.9 MHz"
+lo = 8_815_000
+hi = 8_965_000
+kind = "aero"
+
+[[band]]
+name = "Aero 10 MHz"
+lo = 10_005_000
+hi = 10_100_000
+kind = "aero"
+
+[[band]]
+name = "Aero 11.3 MHz"
+lo = 11_275_000
+hi = 11_400_000
+kind = "aero"
+
+[[band]]
+name = "Aero 13.3 MHz"
+lo = 13_260_000
+hi = 13_360_000
+kind = "aero"
+
+[[band]]
+name = "Aero 17.9 MHz"
+lo = 17_900_000
+hi = 17_970_000
+kind = "aero"
+
+[[band]]
+name = "Aero 22 MHz"
+lo = 21_924_000
+hi = 22_000_000
+kind = "aero"
+
+[[band]]
+name = "CB"
+lo = 26_965_000
+hi = 27_405_000
+kind = "cb"
+
+[[band]]
+name = "Airband"
+lo = 118_000_000
+hi = 137_000_000
+kind = "aero"
+
+[[band]]
+name = "Marine VHF"
+lo = 156_000_000
+hi = 162_050_000
+kind = "marine"

@@ -1,0 +1,107 @@
+# Broadcast bands: long wave, medium wave, the shortwave broadcast bands by
+# their metre names, and FM. Long wave is used for broadcasting in ITU
+# Region 1 only.
+
+name = "Broadcast bands"
+
+[[band]]
+name = "LW"
+lo = 148_500
+hi = 283_500
+kind = "broadcast"
+
+[[band]]
+name = "MW"
+lo = 526_500
+hi = 1_606_500
+kind = "broadcast"
+
+[[band]]
+name = "120 m"
+lo = 2_300_000
+hi = 2_495_000
+kind = "broadcast"
+
+[[band]]
+name = "90 m"
+lo = 3_200_000
+hi = 3_400_000
+kind = "broadcast"
+
+[[band]]
+name = "75 m"
+lo = 3_900_000
+hi = 4_000_000
+kind = "broadcast"
+
+[[band]]
+name = "60 m"
+lo = 4_750_000
+hi = 5_060_000
+kind = "broadcast"
+
+[[band]]
+name = "49 m"
+lo = 5_900_000
+hi = 6_200_000
+kind = "broadcast"
+
+[[band]]
+name = "41 m"
+lo = 7_200_000
+hi = 7_450_000
+kind = "broadcast"
+
+[[band]]
+name = "31 m"
+lo = 9_400_000
+hi = 9_900_000
+kind = "broadcast"
+
+[[band]]
+name = "25 m"
+lo = 11_600_000
+hi = 12_100_000
+kind = "broadcast"
+
+[[band]]
+name = "22 m"
+lo = 13_570_000
+hi = 13_870_000
+kind = "broadcast"
+
+[[band]]
+name = "19 m"
+lo = 15_100_000
+hi = 15_800_000
+kind = "broadcast"
+
+[[band]]
+name = "16 m"
+lo = 17_480_000
+hi = 17_900_000
+kind = "broadcast"
+
+[[band]]
+name = "15 m"
+lo = 18_900_000
+hi = 19_020_000
+kind = "broadcast"
+
+[[band]]
+name = "13 m"
+lo = 21_450_000
+hi = 21_850_000
+kind = "broadcast"
+
+[[band]]
+name = "11 m"
+lo = 25_670_000
+hi = 26_100_000
+kind = "broadcast"
+
+[[band]]
+name = "FM"
+lo = 87_500_000
+hi = 108_000_000
+kind = "broadcast"

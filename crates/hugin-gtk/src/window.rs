@@ -3,6 +3,7 @@
 //! engine reports is shown by the widgets.
 
 use crate::actions::{Act, ActionStatus, Actions};
+use crate::annotation_settings::AnnotationSettings;
 use crate::args::{Args, Codec};
 use crate::context_menu::{self, MenuContent};
 use crate::display_settings::DisplaySettings;
@@ -17,6 +18,7 @@ use crate::status_bar::StatusBar;
 use crate::top_bar::{TopBar, TopBarAction};
 use gtk::prelude::*;
 use gtk::{gdk, glib};
+use hugin_bandplan::Plan;
 use hugin_client::AudioOutput;
 use hugin_proto::{AudioCodec, ChannelStatus, Endpoint, WindowKind};
 use std::cell::{Cell, OnceCell, RefCell};
@@ -54,6 +56,8 @@ pub struct Window {
     status_bar: StatusBar,
     settings: Cell<Settings>,
     settings_path: PathBuf,
+    /// What is known about frequencies: bands, stations, bookmarks.
+    plan: RefCell<Rc<Plan>>,
     /// Rows received while the levels were still to be fitted.
     rows_seen: Cell<u32>,
     /// Changed settings are waiting to be written.
@@ -114,6 +118,7 @@ impl Window {
             status_bar: StatusBar::new(),
             settings: Cell::new(settings),
             settings_path,
+            plan: RefCell::new(Rc::default()),
             rows_seen: Cell::new(0),
             save_pending: Cell::new(false),
             _audio: audio,
@@ -132,6 +137,8 @@ impl Window {
         let display = display.normalized();
         window.view.set_display(display);
         window.panel.show_display(display);
+        window.view.set_annotations(settings.annotations);
+        window.load_plan();
         window.panel.set_revealed(settings.panel_revealed);
         window.top_bar.show_panel_revealed(settings.panel_revealed);
         window.top_bar.show_volume(window.volume.get());
@@ -294,8 +301,100 @@ impl Window {
         self.view.set_markers(markers);
         self.view.set_band(band);
 
-        self.status_bar.show(&self.session.status());
+        self.show_plan();
+        self.show_status();
         self.sync_actions();
+    }
+
+    /// The directory the band plan files and the bookmarks are in: the
+    /// one the settings are in.
+    fn config_dir(&self) -> PathBuf {
+        self.settings_path
+            .parent()
+            .map(PathBuf::from)
+            .unwrap_or_default()
+    }
+
+    /// Reads the band plan for the region in the settings, and shows it.
+    fn load_plan(&self) {
+        let region = self.settings.get().annotations.region;
+        let (plan, problems) = Plan::load(region, &self.config_dir());
+        for problem in problems {
+            eprintln!("hugin-gtk: band plan: {problem}");
+        }
+        let plan = Rc::new(plan);
+        self.plan.replace(plan.clone());
+        self.view.set_plan(plan);
+        self.show_plan();
+    }
+
+    /// The frequency the channel is tuned to.
+    fn tuned_hz(&self) -> Option<f64> {
+        self.session.channel().map(|channel| channel.freq_hz)
+    }
+
+    /// Shows the band plan around the channel in the panel.
+    fn show_plan(&self) {
+        let plan = self.plan.borrow();
+        let tuned = self.tuned_hz();
+        let here = tuned.map(|hz| plan.describe(hz)).unwrap_or_default();
+        let stations = self
+            .view
+            .shown_hz()
+            .map_or(&[][..], |(lo, hi)| plan.stations_in(lo, hi));
+        self.panel.show_plan(
+            &here,
+            stations,
+            tuned.is_some(),
+            self.settings.get().annotations,
+        );
+    }
+
+    fn show_status(&self) {
+        let mut status = self.session.status();
+        if let Some(hz) = self.tuned_hz() {
+            status.band = self.plan.borrow().describe(hz).replace(" · ", ", ");
+        }
+        self.status_bar.show(&status);
+    }
+
+    /// Uses new settings for what of the band plan is shown.
+    fn set_annotations(&self, change: impl FnOnce(&mut AnnotationSettings)) {
+        let mut settings = self.settings.get();
+        change(&mut settings.annotations);
+        settings.annotations = settings.annotations.normalized();
+        self.view.set_annotations(settings.annotations);
+        self.keep(settings);
+    }
+
+    /// Tunes to a known frequency, in its mode if it names one that
+    /// there is.
+    fn tune_station(&self, freq_hz: f64, mode: Option<&str>) {
+        self.session.tune_anywhere(freq_hz);
+        if let Some(id) = mode.and_then(|mode| self.session.resolve_mode(mode))
+            && self.session.mode().as_deref() != Some(id.as_str())
+        {
+            self.session.set_mode(id);
+        }
+        self.bring_into_view(freq_hz);
+        self.refresh();
+    }
+
+    /// Moves the view to a frequency the receiver has in its band already,
+    /// if it is out of sight. When the receiver has to be retuned for it,
+    /// the view follows the receiver by itself.
+    fn bring_into_view(&self, freq_hz: f64) {
+        let in_band = self
+            .session
+            .band()
+            .is_some_and(|(center, rate)| (freq_hz - center).abs() <= 0.45 * rate);
+        let in_view = self
+            .view
+            .shown_hz()
+            .is_some_and(|(lo, hi)| (lo..=hi).contains(&freq_hz));
+        if in_band && !in_view {
+            self.view.center_on(freq_hz);
+        }
     }
 
     /// Shows the program's state in its actions: what menus mark as chosen
@@ -323,6 +422,8 @@ impl Window {
             panel: self.settings.get().panel_revealed,
             streaming: self.session.streaming(),
             muted: self.muted.get(),
+            bands: self.settings.get().annotations.bands,
+            labels: self.settings.get().annotations.labels,
             has_channel: self.session.channel().is_some(),
             has_device: self.session.band().is_some(),
         });
@@ -460,6 +561,7 @@ impl Window {
     fn on_view(&self, action: ViewAction) {
         match action {
             ViewAction::Tune(hz) => self.perform(Act::Tune(hz)),
+            ViewAction::Station { freq_hz, mode } => self.tune_station(freq_hz, mode.as_deref()),
             ViewAction::TuneSteps { steps, step_hz } => {
                 self.perform(Act::TuneStep(steps * step_hz as i32))
             }
@@ -470,7 +572,11 @@ impl Window {
                 self.refresh();
             }
             ViewAction::Menu { x, y, freq_hz } => self.show_menu(x, y, freq_hz),
-            ViewAction::ViewChanged => self.subscribe_spectrum(),
+            ViewAction::ViewChanged => {
+                self.subscribe_spectrum();
+                // Other stations are in view now.
+                self.show_plan();
+            }
             ViewAction::Display(display) => {
                 self.panel.show_display(display);
                 self.keep_display(display);
@@ -510,6 +616,10 @@ impl Window {
             }
             PanelAction::FitLevels => self.perform(Act::FitLevels),
             PanelAction::ResetDisplay => self.perform(Act::ResetDisplay),
+            PanelAction::Station { freq_hz, mode } => self.tune_station(freq_hz, mode.as_deref()),
+            PanelAction::Bookmark => self.perform(Act::BookmarkAdd(String::new())),
+            PanelAction::Bands(shown) => self.perform(Act::Bands(shown)),
+            PanelAction::Labels(shown) => self.perform(Act::Labels(shown)),
         }
     }
 
@@ -578,7 +688,7 @@ impl Window {
                 glib::ControlFlow::Break,
                 move || {
                     if window.session.check_audio() {
-                        window.status_bar.show(&window.session.status());
+                        window.show_status();
                     }
                     glib::ControlFlow::Continue
                 }

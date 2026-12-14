@@ -89,6 +89,31 @@ without more.
   Parameters are GVariant text: decimals for frequencies, quotes inside
   quotes for strings, `int32 ` before a negative whole number.
 
+## Band plan
+
+Bands, their segments and labelled frequencies are data, never code. The
+`Plan` is made of layers, later ones winning:
+
+1. The files in `crates/hugin-bandplan/data/*.toml`, built in with
+   `include_str!` (`BUILTIN`). A file with `region = N` is only used for
+   that ITU region (`[annotations] region` in `gtk.toml`, `--region` in
+   `hugin-ctl bandplan`). They are written by hand from public facts: do
+   not copy other programs' band plan files into them (GPL/AGPL).
+2. The user's `~/.config/hugin/bandplan.d/*.toml`, never written by the
+   program: a file named like a built-in one replaces it, any other adds.
+3. `~/.config/hugin/bookmarks.toml`, written by the client's
+   `bookmark-add` / `bookmark-remove` (read again before every change).
+
+The client shows the plan as a strip of bands along the bottom of the plot
+and names at known frequencies (click to tune, in the station's mode), in
+the "Band plan" section of the panel, and in the status line. Actions:
+`bands`, `labels`, `band-step`, `station-step`, `bookmark-add`,
+`bookmark-remove`, `plan-reload`. The engine and the protocol know nothing
+of it.
+
+Later stages (schedules, propagation, signal detection, identification)
+are outlined in the plan this came from; nothing of them exists yet.
+
 ## Crates (`crates/`)
 
 - `hugin-types` — ids, `StreamTime`, parameter descriptions, plugin events. serde only.
@@ -118,8 +143,16 @@ without more.
   callback and know nothing of the engine; `Session` holds the engine state
   and sends commands, without widgets; `Window` connects the two.
   `DisplaySettings` (scales, split, decay) is saved in
-  `~/.config/hugin/gtk.toml`.
+  `~/.config/hugin/gtk.toml`. The band plan is drawn by `BandOverlay`
+  from what the pure `spectrum_view/annotations.rs` lays out (band strip,
+  station names, which label is under the pointer).
 - `hugin-ctl` — CLI client for debugging, scripting and tests.
+  `hugin-ctl bandplan at HZ | list | export DIR | check FILE` looks things
+  up in the band plan without an engine.
+- `hugin-bandplan` — what is known about frequencies: `Band`s with
+  `Segment`s and `Station`s (labelled frequencies), read from TOML
+  `PlanFile`s into a `Plan` that answers "what is at / in / next to".
+  No GTK, no engine. See "Band plan" below.
 
 - `hugin-mcp` — MCP server (stdio) for measuring, benchmarking and debugging
   engines: any number of them, by name, on Unix sockets or TCP, or found by

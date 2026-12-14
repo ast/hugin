@@ -3,7 +3,9 @@
 use super::Window;
 use crate::actions::Act;
 use crate::display_settings::DisplaySettings;
+use crate::format::format_hz;
 use gtk::prelude::*;
+use hugin_bandplan::{BOOKMARKS_FILE, Bookmarks, Kind, Station};
 use hugin_proto::{Command, WindowKind};
 use hugin_types::ParamValue;
 
@@ -128,6 +130,55 @@ impl Window {
                 self.set_volume(position, self.muted.get() && hundredths <= 0);
             }
             Act::Mute(muted) => self.set_volume(self.volume.get(), muted),
+            Act::Bands(shown) => self.set_annotations(|annotations| annotations.bands = shown),
+            Act::Labels(shown) => self.set_annotations(|annotations| annotations.labels = shown),
+            Act::BandStep(steps) => {
+                if let Some(band) = self.stepped(steps, |plan, hz, up| {
+                    plan.next_band(hz, up).map(|band| band.lo_hz)
+                }) {
+                    self.tune_station(band, None);
+                    return;
+                }
+            }
+            Act::StationStep(steps) => {
+                let plan = self.plan.borrow().clone();
+                let station = self
+                    .stepped(steps, |plan, hz, up| {
+                        plan.next_station(hz, up).map(|station| station.freq_hz)
+                    })
+                    .and_then(|hz| plan.station_near(hz, 0.5).cloned());
+                if let Some(station) = station {
+                    self.tune_station(station.freq_hz, station.mode.as_deref());
+                    return;
+                }
+            }
+            Act::BookmarkAdd(name) => {
+                if let Some(channel) = session.channel() {
+                    let name = match name.trim() {
+                        "" => format_hz(channel.freq_hz, 10.0),
+                        name => name.to_string(),
+                    };
+                    // "hugin.demod.usb" is "usb" where a mode is named.
+                    let mode = channel.demod.rsplit('.').next().map(str::to_string);
+                    self.change_bookmarks(|bookmarks| {
+                        bookmarks.add(Station {
+                            freq_hz: channel.freq_hz,
+                            name,
+                            mode,
+                            kind: Kind::Bookmark,
+                            note: String::new(),
+                        });
+                    });
+                }
+            }
+            Act::BookmarkRemove => {
+                if let Some(hz) = self.tuned_hz() {
+                    self.change_bookmarks(|bookmarks| {
+                        bookmarks.remove(hz);
+                    });
+                }
+            }
+            Act::PlanReload => self.load_plan(),
             Act::Menu => {
                 self.view.open_menu();
                 return;
@@ -143,6 +194,47 @@ impl Window {
             }
         }
         self.refresh();
+    }
+
+    /// The frequency `steps` steps of `next` from where the channel is
+    /// tuned, or from the receiver's centre without a channel: as far as
+    /// the band plan goes.
+    fn stepped(
+        &self,
+        steps: i32,
+        next: impl Fn(&hugin_bandplan::Plan, f64, bool) -> Option<f64>,
+    ) -> Option<f64> {
+        let plan = self.plan.borrow();
+        let start = self
+            .tuned_hz()
+            .or(self.session.band().map(|(center, _)| center))?;
+        let mut hz = start;
+        for _ in 0..steps.unsigned_abs().min(1000) {
+            match next(&plan, hz, steps > 0) {
+                Some(further) => hz = further,
+                None => break,
+            }
+        }
+        (hz != start).then_some(hz)
+    }
+
+    /// Changes the bookmarks file and shows what it holds now. The file
+    /// is read first, so that what was written into it by hand stays; one
+    /// that cannot be understood is left alone.
+    fn change_bookmarks(&self, change: impl FnOnce(&mut Bookmarks)) {
+        let (mut bookmarks, problem) = Bookmarks::load(&self.config_dir().join(BOOKMARKS_FILE));
+        if let Some(problem) = problem {
+            eprintln!("hugin-gtk: bookmarks not changed: {problem}");
+            return;
+        }
+        change(&mut bookmarks);
+        if let Err(reason) = bookmarks.save() {
+            eprintln!(
+                "hugin-gtk: cannot save {}: {reason}",
+                bookmarks.path().display()
+            );
+        }
+        self.load_plan();
     }
 
     fn set_volume(&self, position: f64, muted: bool) {

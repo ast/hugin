@@ -110,7 +110,7 @@ mod imp {
             let step = nice_step(view.span_hz / 8.0);
             let mut freq = (view.f_lo() / step).ceil() * step;
             while freq < view.f_hi() {
-                let x = (freq - view.f_lo()) / view.span_hz * width;
+                let x = view.x_of(freq) * width;
                 Self::line(snapshot, x, 0.0, 1.0, plot_height, &grid);
                 // At the top, clear of the noise floor at the bottom.
                 self.text(

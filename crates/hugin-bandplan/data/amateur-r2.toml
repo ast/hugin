@@ -1,0 +1,157 @@
+# Amateur bands, IARU Region 2, with the broad division of each band.
+# The segments are a guide to what is heard where, not the band plan in
+# full; national rules differ in the details.
+#
+# To change this, put a file of the same name in
+# ~/.config/hugin/bandplan.d/ ("hugin-ctl bandplan export DIR" writes the
+# files that come with the program).
+
+name = "Amateur bands, IARU Region 2"
+region = 2
+
+[[band]]
+name = "2200 m"
+lo = 135_700
+hi = 137_800
+kind = "amateur"
+
+[[band]]
+name = "630 m"
+lo = 472_000
+hi = 479_000
+kind = "amateur"
+
+[[band]]
+name = "160 m"
+lo = 1_800_000
+hi = 2_000_000
+kind = "amateur"
+segment = [
+  { name = "CW", lo = 1_800_000, hi = 1_838_000, mode = "cw" },
+  { name = "narrow band", lo = 1_838_000, hi = 1_843_000, mode = "usb" },
+  { name = "all modes", lo = 1_843_000, hi = 2_000_000, mode = "lsb" },
+]
+
+[[band]]
+name = "80 m"
+lo = 3_500_000
+hi = 4_000_000
+kind = "amateur"
+segment = [
+  { name = "CW", lo = 3_500_000, hi = 3_570_000, mode = "cw" },
+  { name = "narrow band", lo = 3_570_000, hi = 3_600_000, mode = "usb" },
+  { name = "all modes", lo = 3_600_000, hi = 4_000_000, mode = "lsb" },
+]
+
+[[band]]
+name = "60 m"
+lo = 5_351_500
+hi = 5_366_500
+kind = "amateur"
+segment = [
+  { name = "CW", lo = 5_351_500, hi = 5_354_000, mode = "cw" },
+  { name = "all modes", lo = 5_354_000, hi = 5_366_000, mode = "usb" },
+  { name = "weak signal", lo = 5_366_000, hi = 5_366_500, mode = "usb" },
+]
+
+[[band]]
+name = "40 m"
+lo = 7_000_000
+hi = 7_300_000
+kind = "amateur"
+segment = [
+  { name = "CW", lo = 7_000_000, hi = 7_040_000, mode = "cw" },
+  { name = "narrow band", lo = 7_040_000, hi = 7_060_000, mode = "usb" },
+  { name = "all modes", lo = 7_060_000, hi = 7_300_000, mode = "lsb" },
+]
+
+[[band]]
+name = "30 m"
+lo = 10_100_000
+hi = 10_150_000
+kind = "amateur"
+segment = [
+  { name = "CW", lo = 10_100_000, hi = 10_130_000, mode = "cw" },
+  { name = "narrow band", lo = 10_130_000, hi = 10_150_000, mode = "usb" },
+]
+
+[[band]]
+name = "20 m"
+lo = 14_000_000
+hi = 14_350_000
+kind = "amateur"
+segment = [
+  { name = "CW", lo = 14_000_000, hi = 14_070_000, mode = "cw" },
+  { name = "narrow band", lo = 14_070_000, hi = 14_099_000, mode = "usb" },
+  { name = "beacons", lo = 14_099_000, hi = 14_101_000, mode = "cw" },
+  { name = "all modes", lo = 14_101_000, hi = 14_350_000, mode = "usb" },
+]
+
+[[band]]
+name = "17 m"
+lo = 18_068_000
+hi = 18_168_000
+kind = "amateur"
+segment = [
+  { name = "CW", lo = 18_068_000, hi = 18_095_000, mode = "cw" },
+  { name = "narrow band", lo = 18_095_000, hi = 18_109_000, mode = "usb" },
+  { name = "beacons", lo = 18_109_000, hi = 18_111_000, mode = "cw" },
+  { name = "all modes", lo = 18_111_000, hi = 18_168_000, mode = "usb" },
+]
+
+[[band]]
+name = "15 m"
+lo = 21_000_000
+hi = 21_450_000
+kind = "amateur"
+segment = [
+  { name = "CW", lo = 21_000_000, hi = 21_070_000, mode = "cw" },
+  { name = "narrow band", lo = 21_070_000, hi = 21_149_000, mode = "usb" },
+  { name = "beacons", lo = 21_149_000, hi = 21_151_000, mode = "cw" },
+  { name = "all modes", lo = 21_151_000, hi = 21_450_000, mode = "usb" },
+]
+
+[[band]]
+name = "12 m"
+lo = 24_890_000
+hi = 24_990_000
+kind = "amateur"
+segment = [
+  { name = "CW", lo = 24_890_000, hi = 24_915_000, mode = "cw" },
+  { name = "narrow band", lo = 24_915_000, hi = 24_929_000, mode = "usb" },
+  { name = "beacons", lo = 24_929_000, hi = 24_931_000, mode = "cw" },
+  { name = "all modes", lo = 24_931_000, hi = 24_990_000, mode = "usb" },
+]
+
+[[band]]
+name = "10 m"
+lo = 28_000_000
+hi = 29_700_000
+kind = "amateur"
+segment = [
+  { name = "CW", lo = 28_000_000, hi = 28_070_000, mode = "cw" },
+  { name = "narrow band", lo = 28_070_000, hi = 28_190_000, mode = "usb" },
+  { name = "beacons", lo = 28_190_000, hi = 28_225_000, mode = "cw" },
+  { name = "all modes", lo = 28_225_000, hi = 29_700_000, mode = "usb" },
+]
+
+[[band]]
+name = "6 m"
+lo = 50_000_000
+hi = 54_000_000
+kind = "amateur"
+segment = [
+  { name = "CW", lo = 50_000_000, hi = 50_100_000, mode = "cw" },
+  { name = "all modes", lo = 50_100_000, hi = 54_000_000, mode = "usb" },
+]
+
+[[band]]
+name = "2 m"
+lo = 144_000_000
+hi = 148_000_000
+kind = "amateur"
+segment = [
+  { name = "CW", lo = 144_000_000, hi = 144_150_000, mode = "cw" },
+  { name = "SSB", lo = 144_150_000, hi = 144_400_000, mode = "usb" },
+  { name = "all modes", lo = 144_400_000, hi = 148_000_000, mode = "usb" },
+]

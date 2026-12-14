@@ -22,6 +22,18 @@ pub enum PanelAction {
     FitLevels,
     /// Back to the layout the program starts with, with fitted scales.
     ResetDisplay,
+    /// A known frequency was chosen from the list: tune to it, in its
+    /// mode if it names one.
+    Station {
+        freq_hz: f64,
+        mode: Option<String>,
+    },
+    /// Bookmark the channel's frequency.
+    Bookmark,
+    /// Show or hide the strip of bands on the display.
+    Bands(bool),
+    /// Show or hide the names of known frequencies on the display.
+    Labels(bool),
 }
 
 /// Who a part of the panel tells what the user did.

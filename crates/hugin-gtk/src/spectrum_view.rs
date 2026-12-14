@@ -5,6 +5,8 @@
 //! It knows nothing of the engine: what the user asks for is reported as
 //! [`ViewAction`]s.
 
+mod annotations;
+mod band_overlay;
 mod colormap;
 mod decay;
 mod edge;
@@ -23,10 +25,12 @@ pub use renderer::MAX_MARKERS;
 pub use spectrum_request::SpectrumRequest;
 pub use view_action::ViewAction;
 
+use crate::annotation_settings::AnnotationSettings;
 use crate::display_settings::DisplaySettings;
 use gtk::glib;
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
+use hugin_bandplan::Plan;
 use hugin_proto::SpectrumFrame;
 use std::rc::Rc;
 
@@ -71,6 +75,22 @@ impl SpectrumView {
             *imp.markers.borrow_mut() = markers;
             imp.area.queue_render();
         }
+    }
+
+    /// Sets what is known about frequencies, for showing on the display.
+    pub fn set_plan(&self, plan: Rc<Plan>) {
+        self.imp().set_plan(plan);
+    }
+
+    /// Sets what of the band plan is shown.
+    pub fn set_annotations(&self, shown: AnnotationSettings) {
+        self.imp().set_shown(shown);
+    }
+
+    /// The frequencies in view, from and to, in Hz.
+    pub fn shown_hz(&self) -> Option<(f64, f64)> {
+        let view = self.imp().view.get()?;
+        Some((view.f_lo(), view.f_hi()))
     }
 
     /// The frequency "here" means, in Hz: where the menu was opened while

@@ -1,6 +1,9 @@
 //! Command-line client for the Hugin engine: debugging, scripting and tests.
 
+mod bandplan;
+
 use anyhow::{Context, Result, bail};
+use bandplan::BandplanAction;
 use clap::{Parser, Subcommand};
 use hugin_client::{AudioDecoder, AudioOutput, Client, ServerEvent, write_wav};
 use hugin_proto::WindowKind;
@@ -111,6 +114,16 @@ enum Action {
         frames: u32,
         #[arg(long, default_value_t = 20)]
         fps: u8,
+    },
+    /// Look things up in the band plan: bands, their segments and known
+    /// stations. Needs no engine.
+    Bandplan {
+        /// ITU region whose band plan is used: 1 (Europe, Africa), 2 (the
+        /// Americas) or 3 (Asia, Oceania).
+        #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u8).range(1..=3))]
+        region: u8,
+        #[command(subcommand)]
+        action: BandplanAction,
     },
 }
 
@@ -232,10 +245,15 @@ fn print_channel(channel: &ChannelState) {
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     let args = Args::parse();
+    // The one thing that is not about an engine.
+    if let Action::Bandplan { region, action } = args.action {
+        return bandplan::run(region, action);
+    }
     let endpoint = args.connect.unwrap_or_else(Endpoint::default_unix);
     let (mut client, welcome) = Client::connect(&endpoint, "hugin-ctl").await?;
 
     match args.action {
+        Action::Bandplan { .. } => unreachable!("carried out before connecting"),
         Action::Hello => println!("{welcome:#?}"),
         Action::Stats { seconds } => {
             let first = engine_stats(&mut client).await?;

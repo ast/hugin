@@ -17,6 +17,8 @@ pub struct Status {
     /// The engine's refusal of the last command.
     pub refusal: String,
     pub receiver: Option<ReceiverStatus>,
+    /// The band the channel is tuned in, in words; empty for none.
+    pub band: String,
     /// The channel listened to lies outside the receiver's band.
     pub out_of_band: bool,
     /// Sound was wanted, but there is no sound card to play it on.
@@ -51,6 +53,9 @@ impl Status {
                 "stopped"
             },
         );
+        if !self.band.is_empty() {
+            text.push_str(&format!("  ·  in {}", self.band));
+        }
         if self.out_of_band {
             text.push_str("  ·  the channel is outside the receiver's band");
         }
@@ -88,6 +93,9 @@ mod tests {
             "Simulator  ·  centre 7.100 MHz  ·  768 kS/s  ·  streaming  ·  no audio output"
         );
         status.no_audio_output = false;
+        status.band = "40 m, CW".into();
+        assert!(status.text().ends_with("streaming  ·  in 40 m, CW"));
+        status.band.clear();
         status.audio_dropouts = 3;
         assert!(status.text().ends_with("streaming  ·  3 audio dropouts"));
         status.audio_error = "the device is gone".into();

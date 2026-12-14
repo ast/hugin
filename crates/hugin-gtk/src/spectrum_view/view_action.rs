@@ -6,6 +6,9 @@ use crate::display_settings::DisplaySettings;
 pub enum ViewAction {
     /// Tune the channel to this frequency in Hz.
     Tune(f64),
+    /// A labelled frequency was clicked: tune to it, in its mode if it
+    /// names one.
+    Station { freq_hz: f64, mode: Option<String> },
     /// Tune the channel by `steps` steps of `step_hz`.
     TuneSteps { steps: i32, step_hz: f64 },
     /// Move an edge of the selected channel's passband to this frequency

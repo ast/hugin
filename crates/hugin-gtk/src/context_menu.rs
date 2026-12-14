@@ -79,6 +79,12 @@ pub fn build(content: &MenuContent) -> gio::Menu {
         }
         channel.append_submenu(Some("Filter"), &filter);
     }
+    channel.append_item(&item(
+        content,
+        "Bookmark the channel",
+        "bookmark-add",
+        Some("".to_variant()),
+    ));
     menu.append_section(None, &channel);
 
     let view = gio::Menu::new();
@@ -96,6 +102,8 @@ pub fn build(content: &MenuContent) -> gio::Menu {
         decays.append_item(&item(content, label, "decay", Some(decay.to_variant())));
     }
     display.append_submenu(Some("Trace decay"), &decays);
+    display.append_item(&plain("Band strip", "bands"));
+    display.append_item(&plain("Station names", "labels"));
     display.append_item(&plain("Settings panel", "panel"));
     menu.append_section(None, &display);
 

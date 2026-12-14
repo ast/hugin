@@ -27,6 +27,12 @@ impl View {
         self.f_lo() + x * self.span_hz
     }
 
+    /// Horizontal position of a frequency, 0 at the left edge and 1 at the
+    /// right; outside that for frequencies out of view.
+    pub fn x_of(&self, freq_hz: f64) -> f64 {
+        (freq_hz - self.f_lo()) / self.span_hz
+    }
+
     /// Changes the span by `factor` (below one zooms in), keeping the
     /// frequency under position `x` where it is.
     pub fn zoom(&mut self, x: f64, factor: f64, max_span_hz: f64) {
