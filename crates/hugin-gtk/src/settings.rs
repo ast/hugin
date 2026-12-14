@@ -26,6 +26,8 @@ pub struct Settings {
     /// Where the receiver is, when that is not what its engine says:
     /// `location = { lat_deg = 57.71, lon_deg = 11.97 }`.
     pub location: Option<Location>,
+    /// Have the engine look for signals, and mark them on the display.
+    pub signals: bool,
 }
 
 impl Default for Settings {
@@ -37,6 +39,7 @@ impl Default for Settings {
             annotations: AnnotationSettings::default(),
             fetch: true,
             location: None,
+            signals: true,
         }
     }
 }
@@ -107,6 +110,7 @@ mod tests {
             },
             fetch: false,
             location: Location::new(57.71, 11.97),
+            signals: false,
         };
         settings.save(&path).unwrap();
         assert_eq!(Settings::load(&path), settings);

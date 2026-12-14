@@ -17,6 +17,7 @@ mod paint;
 mod pointer_overlay;
 mod renderer;
 mod scales;
+mod signal_overlay;
 mod spectrum_request;
 mod view;
 mod view_action;
@@ -29,6 +30,7 @@ pub use view_action::ViewAction;
 
 use crate::annotation_settings::AnnotationSettings;
 use crate::display_settings::DisplaySettings;
+use crate::found::Found;
 use gtk::glib;
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
@@ -96,6 +98,11 @@ impl SpectrumView {
         self.imp().set_estimate(estimate);
     }
 
+    /// Sets the signals the engine found, for marking on the display.
+    pub fn set_found(&self, found: Rc<Vec<Found>>) {
+        self.imp().set_found(found);
+    }
+
     /// Sets what of the band plan is shown.
     pub fn set_annotations(&self, shown: AnnotationSettings) {
         self.imp().set_shown(shown);
@@ -143,6 +150,20 @@ impl SpectrumView {
     /// Shows the receiver's whole band.
     pub fn show_all(&self) {
         self.imp().show_all();
+    }
+
+    /// Makes sure the frequency the channel was just tuned to can be
+    /// seen: the view stays as it is if the frequency is in it, and is
+    /// centred on it if not. `receiver_moved` says that the receiver is
+    /// being moved for it, which the view then does not follow.
+    pub fn show_tuned(&self, freq_hz: f64, receiver_moved: bool) {
+        self.imp().show_tuned(freq_hz, receiver_moved);
+    }
+
+    /// Shows a range of frequencies with a little room at each side, or
+    /// as much of it about its middle as the view can be zoomed out to.
+    pub fn show_range(&self, lo_hz: f64, hi_hz: f64) {
+        self.imp().show_range(lo_hz, hi_hz);
     }
 
     /// Brings `freq_hz` to the middle of the view.

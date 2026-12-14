@@ -13,6 +13,9 @@ pub const SPECTRUM_SUB: u32 = 1;
 /// Subscription id of the audio of the selected channel.
 pub const AUDIO_SUB: u32 = 2;
 
+/// Subscription id of the signals the engine finds.
+pub const SIGNALS_SUB: u32 = 3;
+
 /// What the network thread tells the user interface.
 #[derive(Debug)]
 pub enum UiEvent {

@@ -6,12 +6,14 @@
 //! ratings in particular are an estimate, no more.
 
 mod estimate;
+mod rated_band;
 mod rating;
 mod report;
 mod space_weather;
 mod sun;
 
 pub use estimate::Estimate;
+pub use rated_band::RatedBand;
 pub use rating::Rating;
 pub use report::Report;
 pub use space_weather::SpaceWeather;

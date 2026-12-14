@@ -34,6 +34,16 @@ pub enum PanelAction {
     Bands(bool),
     /// Show or hide the names of known frequencies on the display.
     Labels(bool),
+    /// A signal that was found was chosen from the list: tune to where
+    /// it is strongest, in Hz.
+    Signal(f64),
+    /// Look for signals, or stop.
+    FindSignals(bool),
+    /// A band was chosen: go to it. Its edges, in Hz.
+    Band {
+        lo_hz: f64,
+        hi_hz: f64,
+    },
 }
 
 /// Who a part of the panel tells what the user did.

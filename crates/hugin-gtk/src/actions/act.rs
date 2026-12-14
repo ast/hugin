@@ -67,6 +67,16 @@ pub enum Act {
     Bands(bool),
     /// Show or hide the names of known frequencies on the display.
     Labels(bool),
+    /// Have the engine look for signals and mark them on the display.
+    Signals(bool),
+    /// Tune to the signal found so many up or down.
+    SignalStep(i32),
+    /// Tune to the signal so many up or down of those the band plan does
+    /// not name.
+    UnknownStep(i32),
+    /// Go to the band a frequency in Hz is in: tune to its middle and
+    /// show the whole of it.
+    BandAt(f64),
     /// Tune to the beginning of the band so many bands up or down.
     BandStep(i32),
     /// Tune to the known frequency so many up or down, in its mode.
@@ -338,6 +348,30 @@ pub const ACTIONS: &[ActionSpec] = &[
         "Show the names of known frequencies on the display",
     ),
     spec(
+        "signals",
+        Param::None,
+        State::Switch,
+        "Look for signals and mark them on the display",
+    ),
+    spec(
+        "signal-step",
+        Param::Int,
+        State::None,
+        "Tune to the signal found so many up or down",
+    ),
+    spec(
+        "unknown-step",
+        Param::Int,
+        State::None,
+        "Tune to the signal so many up or down that the band plan does not name",
+    ),
+    spec(
+        "band-at",
+        Param::Float,
+        State::None,
+        "Go to the band a frequency in Hz is in: tune to its middle and show all of it",
+    ),
+    spec(
         "band-step",
         Param::Int,
         State::None,
@@ -445,6 +479,10 @@ impl Act {
             "mute" => on().map(Act::Mute),
             "bands" => on().map(Act::Bands),
             "labels" => on().map(Act::Labels),
+            "signals" => on().map(Act::Signals),
+            "signal-step" => int().map(Act::SignalStep),
+            "unknown-step" => int().map(Act::UnknownStep),
+            "band-at" => float().map(Act::BandAt),
             "band-step" => int().map(Act::BandStep),
             "station-step" => int().map(Act::StationStep),
             "bookmark-add" => text().map(Act::BookmarkAdd),

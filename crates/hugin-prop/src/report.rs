@@ -1,4 +1,4 @@
-use crate::{Estimate, Rating, SpaceWeather, Sun};
+use crate::{Estimate, RatedBand, Rating, SpaceWeather, Sun};
 use hugin_bandplan::{Kind, Plan, UtcTime};
 use hugin_types::Location;
 
@@ -20,9 +20,9 @@ pub struct Report {
     pub weather: Option<(SpaceWeather, UtcTime)>,
     /// What the weather and the sun suggest; nothing without the weather.
     pub estimate: Option<Estimate>,
-    /// The amateur and broadcast bands on shortwave, by frequency: name,
-    /// kind, and how each is likely to carry.
-    pub bands: Vec<(String, Kind, Rating)>,
+    /// The amateur and broadcast bands on shortwave, by frequency, each
+    /// with how it is likely to carry.
+    pub bands: Vec<RatedBand>,
 }
 
 fn clock(at: UtcTime) -> String {
@@ -44,9 +44,12 @@ impl Report {
                 .bands_in(SHORTWAVE_HZ.0, SHORTWAVE_HZ.1)
                 .filter(|band| matches!(band.kind, Kind::Amateur | Kind::Broadcast))
                 .filter(|band| band.lo_hz >= SHORTWAVE_HZ.0)
-                .map(|band| {
-                    let rating = estimate.rate_band(band.lo_hz, band.hi_hz);
-                    (band.name.clone(), band.kind, rating)
+                .map(|band| RatedBand {
+                    name: band.name.clone(),
+                    kind: band.kind,
+                    lo_hz: band.lo_hz,
+                    hi_hz: band.hi_hz,
+                    rating: estimate.rate_band(band.lo_hz, band.hi_hz),
                 })
                 .collect(),
             None => Vec::new(),
@@ -113,8 +116,8 @@ impl Report {
     pub fn bands_rated(&self, kind: Kind, rating: Rating) -> String {
         self.bands
             .iter()
-            .filter(|(_, of_kind, rated)| *of_kind == kind && *rated == rating)
-            .map(|(name, _, _)| name.as_str())
+            .filter(|band| band.kind == kind && band.rating == rating)
+            .map(|band| band.name.as_str())
             .collect::<Vec<_>>()
             .join(", ")
     }
@@ -176,12 +179,9 @@ mod tests {
         assert!(stale(5 * 3600).ends_with("(fetched 04:21 UTC, 5 h ago)"));
         assert!(stale(40 * 3600).ends_with("(fetched 17:21 UTC, 2 days ago)"));
         // Shortwave amateur and broadcast bands only.
-        let names: Vec<&str> = full
-            .bands
-            .iter()
-            .map(|(name, _, _)| name.as_str())
-            .collect();
+        let names: Vec<&str> = full.bands.iter().map(|band| band.name.as_str()).collect();
         assert_eq!(names, ["80 m", "20 m", "10 m"]);
+        assert_eq!((full.bands[1].lo_hz, full.bands[1].hi_hz), (14e6, 14.35e6));
         assert_eq!(full.bands_rated(Kind::Amateur, Rating::Good), "80 m, 20 m");
         assert_eq!(full.bands_rated(Kind::Amateur, Rating::Closed), "10 m");
         assert_eq!(full.bands_rated(Kind::Broadcast, Rating::Good), "");

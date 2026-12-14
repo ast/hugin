@@ -1,6 +1,7 @@
 //! The panel of settings beside the display, in sections ordered by how
 //! often they are used: the channel being listened to, the band plan
-//! around it, the conditions, the receiver hardware, and the display.
+//! around it, the signals found, the conditions, the receiver hardware,
+//! and the display.
 
 mod channel_section;
 mod conditions_section;
@@ -8,11 +9,13 @@ mod display_section;
 mod panel_action;
 mod plan_section;
 mod receiver_section;
+mod signals_section;
 
 pub use panel_action::PanelAction;
 
 use crate::annotation_settings::AnnotationSettings;
 use crate::display_settings::DisplaySettings;
+use crate::found::Found;
 use channel_section::ChannelSection;
 use conditions_section::ConditionsSection;
 use display_section::DisplaySection;
@@ -25,6 +28,7 @@ use hugin_proto::{ChannelState, EngineState};
 use panel_action::ActionHandler;
 use plan_section::PlanSection;
 use receiver_section::ReceiverSection;
+use signals_section::SignalsSection;
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -52,6 +56,7 @@ mod imp {
         pub(super) revealer: gtk::Revealer,
         pub(super) channel: ChannelSection,
         pub(super) plan: PlanSection,
+        pub(super) signals: SignalsSection,
         pub(super) conditions: ConditionsSection,
         pub(super) receiver: ReceiverSection,
         pub(super) display: DisplaySection,
@@ -77,6 +82,7 @@ mod imp {
             sections.set_margin_top(8);
             sections.append(&section("Channel", &self.channel));
             sections.append(&section("Band plan", &self.plan));
+            sections.append(&section("Signals", &self.signals));
             sections.append(&section("Conditions", &self.conditions));
             sections.append(&section("Receiver", &self.receiver));
             sections.append(&section("Display", &self.display));
@@ -110,6 +116,8 @@ mod imp {
             ));
             self.channel.on_action(forward.clone());
             self.plan.on_action(forward.clone());
+            self.signals.on_action(forward.clone());
+            self.conditions.on_action(forward.clone());
             self.receiver.on_action(forward.clone());
             self.display.on_action(forward);
         }
@@ -171,6 +179,12 @@ impl SidePanel {
         self.imp()
             .plan
             .show(here, stations, has_channel, shown, note);
+    }
+
+    /// Shows the signals found among the frequencies in view, and whether
+    /// signals are looked for at all.
+    pub fn show_signals(&self, found: &[Found], watching: bool) {
+        self.imp().signals.show(found, watching);
     }
 
     /// Shows the conditions at the receiver, or without a report how to

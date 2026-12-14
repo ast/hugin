@@ -105,7 +105,8 @@ the CPU per frame. Keep it so.
   GTK's atlas, no Cairo), one widget per layer, each with a model that is
   compared before anything is recorded again (`spectrum_view/paint.rs` has
   what they share): `ScaleOverlay` (grid and scales), `BandOverlay` (band
-  strip and station names, laid out by the pure `annotations.rs`) and
+  strip and station names, laid out by the pure `annotations.rs`),
+  `SignalOverlay` (marks at the signals found, once a second) and
   `PointerOverlay` (the line, read-out and station box at the pointer).
   Moving the pointer re-records only the last.
 - A new element is a new pass or a new layer of its own, not an addition
@@ -114,6 +115,27 @@ the CPU per frame. Keep it so.
 
 Measured on the simulator: 143 GL frames in eight seconds, during which
 the scale layer was recorded three times and the band layer twice.
+
+## Tuning, the receiver and the view
+
+The program tunes in one way, whatever asked for it (a click, a key, a
+list, a script): `Window::tune_to`. The rule, from `retune.rs`:
+
+- A frequency within four tenths of the sample rate of the receiver's
+  centre (`REACH`) is tuned without touching the receiver.
+- For one further off the receiver is moved so that the frequency lies a
+  quarter of the sample rate from the new centre (`PLACE`): clear of the
+  centre, with its DC spike, and of the edges. It lies on the side it was
+  approached from, so that going on the same way there is most of a band
+  ahead. The centre is a whole number of kilohertz, within what the
+  receiver can be set to.
+- The view is left alone if the frequency is in it, and centred on it
+  (zoom kept) if not: `SpectrumView::show_tuned`. When the receiver was
+  moved for the frequency, the view stays on the frequency and does not
+  follow the receiver.
+
+Moving the receiver by itself (`center`, `center-here`) still takes the
+view along by as much as the receiver moved.
 
 ## Band plan
 
@@ -147,8 +169,31 @@ frequencies show the beacon whose turn it is (`ncdxf::on_air`, worked out
 from the clock alone). Time is always passed in, never read inside the
 crate's queries, so everything is testable at a fixed moment.
 
-Later stages (signal detection, identification) are outlined in the plan
-this came from; nothing of them exists yet.
+The last stage (identification of a signal against sigidwiki) is outlined
+in the plan this came from; nothing of it exists yet.
+
+## Finding signals
+
+The engine finds signals; the client says what is known of them.
+
+- `hugin_dsp::spectrum::Detector` sums full-resolution rows of power,
+  takes the noise floor from the quietest fifth of the cells in each
+  stretch of about 50 kHz, and reports the runs of cells that stand out of
+  it (`Detection`: edges, strongest frequency to the bin, level, SNR in
+  one bin's bandwidth). It says that something is there, not what.
+- A client asks with `StreamSpec::Signals { threshold_db, every_ms }` and
+  gets a `ServerMsg::Signals` per interval (`SignalsSub`, fed from the
+  connection's rows like a spectrum subscription). Each report stands
+  alone; tracking over time is the client's.
+- `hugin-ctl signals` prints them with what the band plan names there.
+- In `hugin-gtk`, `found::classify` marks each as known (a station of the
+  plan on the air there), seen before, or new, from the plan and the
+  `SeenLog` (`~/.local/share/hugin/seen.toml`, written by the client, in
+  500 Hz cells). `SignalOverlay` marks them under the plot, brightest when
+  new; the "Signals" section lists those in view. Actions: `signals`,
+  `signal-step`, `unknown-step`.
+- The GUI test scripts use a data directory of their own, so the log of a
+  test run is not the user's.
 
 ## Location and conditions
 
@@ -165,6 +210,18 @@ usable frequency and a `Rating` per band) and `Report`, which puts them
 together for `hugin-ctl conditions` and the client's "Conditions" section.
 The estimate is rule-of-thumb arithmetic, not a propagation model, and
 says so wherever it is shown; do not present it as a measurement.
+
+The "Conditions" section is laid out as instruments are (`side_panel/
+conditions_section.rs` and the directory of that name): every value has a
+place it keeps, what it is stands small above it, and colour is kept for
+what it means — green for a band that is open, amber for caution, red for
+a warning, dim for what is closed or unknown; a quiet day shows no colour
+but the bands. `ConditionsModel` works out what is shown, without widgets
+and with tests; `TileView`, `RangeBar` and `BandTable` are widgets of
+their own that each show their part. The classes are in `style.rs`, the
+program's one style sheet. A band in a table is a button: a click goes to
+the band (the action `band-at`: its middle is tuned, by the usual rule,
+and the whole band shown).
 
 The program must work without the network. A fetch runs in a thread of
 its own, a failure is said where the data would have been shown (with the
@@ -233,7 +290,8 @@ not depend on it. It fetches two things:
   import-sdrpp FILE` looks things up in the band plan without an engine;
   `hugin-ctl data update | status` fetches the broadcast schedules and
   the space weather; `hugin-ctl location` and `hugin-ctl conditions` show
-  and set the receiver's place and what follows from it.
+  and set the receiver's place and what follows from it; `hugin-ctl
+  signals` lists the signals the engine finds.
 - `hugin-data` — fetches and caches data from elsewhere (EiBi schedules,
   NOAA space weather) with `ureq`. Blocking; callers use a thread.
 - `hugin-prop` — conditions at the receiver from place, time and space

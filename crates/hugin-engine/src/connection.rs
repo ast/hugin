@@ -1,4 +1,5 @@
 use crate::audio_sub::AudioSub;
+use crate::signals_sub::SignalsSub;
 use crate::spectrum_sub::SpectrumSub;
 use crate::{ClientCounters, ConnError, EngineGone, EngineHandle};
 use futures_util::{SinkExt, StreamExt};
@@ -42,12 +43,18 @@ impl Drop for LeaveGuard {
 struct Subscriptions {
     spectrum: HashMap<u32, SpectrumSub>,
     audio: HashMap<u32, AudioSub>,
+    signals: HashMap<u32, SignalsSub>,
 }
 
 impl Subscriptions {
     fn remove(&mut self, sub: u32) {
         self.spectrum.remove(&sub);
         self.audio.remove(&sub);
+        self.signals.remove(&sub);
+    }
+
+    fn len(&self) -> usize {
+        self.spectrum.len() + self.audio.len() + self.signals.len()
     }
 
     /// Creates or replaces a subscription.
@@ -59,14 +66,21 @@ impl Subscriptions {
         media: &mpsc::Sender<Frame>,
         counters: &Arc<ClientCounters>,
     ) -> Result<Result<SubInfo, String>, EngineGone> {
-        let known = self.spectrum.contains_key(&sub) || self.audio.contains_key(&sub);
-        if !known && self.spectrum.len() + self.audio.len() >= MAX_SUBSCRIPTIONS {
+        let known = self.spectrum.contains_key(&sub)
+            || self.audio.contains_key(&sub)
+            || self.signals.contains_key(&sub);
+        if !known && self.len() >= MAX_SUBSCRIPTIONS {
             return Ok(Err(format!("at most {MAX_SUBSCRIPTIONS} subscriptions")));
         }
         Ok(match spec {
             StreamSpec::Spectrum { .. } => SpectrumSub::new(spec).map(|(new, info)| {
                 self.remove(sub);
                 self.spectrum.insert(sub, new);
+                info
+            }),
+            StreamSpec::Signals { .. } => SignalsSub::new(spec).map(|(new, info)| {
+                self.remove(sub);
+                self.signals.insert(sub, new);
                 info
             }),
             StreamSpec::Audio { channel, codec } => match engine.audio(*channel).await? {
@@ -169,6 +183,11 @@ where
                     for (&sub, spectrum) in &mut subs.spectrum {
                         if let Some(frame) = spectrum.on_row(sub, &row) {
                             framed.send(frame).await?;
+                        }
+                    }
+                    for (&sub, signals) in &mut subs.signals {
+                        if let Some(report) = signals.on_row(sub, &row) {
+                            framed.send(Frame::control(&report)?).await?;
                         }
                     }
                 }

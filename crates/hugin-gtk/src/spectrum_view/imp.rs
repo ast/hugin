@@ -6,11 +6,13 @@ use super::marker::Marker;
 use super::pointer_overlay::{Pointer, PointerOverlay};
 use super::renderer::Renderer;
 use super::scales::{ScaleOverlay, Scales};
+use super::signal_overlay::{SignalMarks, SignalOverlay, Tone};
 use super::view::View;
 use super::view_action::ViewAction;
 use crate::annotation_settings::AnnotationSettings;
 use crate::display_settings::DisplaySettings;
 use crate::format::format_hz;
+use crate::found::{Familiar, Found};
 use gtk::subclass::prelude::*;
 use gtk::{gdk, glib, prelude::*};
 use hugin_bandplan::{Kind, Plan, UtcTime};
@@ -18,6 +20,7 @@ use hugin_prop::Estimate;
 use hugin_proto::SpectrumFrame;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 /// Tuning step of Shift+scroll, in Hz.
 const FINE_TUNE_HZ: f64 = 10.0;
@@ -42,6 +45,18 @@ const EDGE_GRIP: f64 = 4.0;
 
 /// Change of the level range per scroll notch.
 const RANGE_ZOOM: f32 = 1.1;
+
+/// A frequency this near an edge of the view, as a share of its width, is
+/// not in sight enough: the view is moved to it.
+const IN_SIGHT: f64 = 0.04;
+
+/// How much wider than a range the view is made to show it, so that its
+/// ends are not at the very edges.
+const ROOM: f64 = 1.1;
+
+/// How long after the receiver was moved for a frequency the view keeps
+/// from following it: until the engine has reported the move.
+const HOLD: Duration = Duration::from_millis(1500);
 
 /// Widest view when no receiver is open, in Hz.
 const DEFAULT_MAX_SPAN_HZ: f64 = 10e6;
@@ -129,7 +144,10 @@ pub struct SpectrumView {
     // again only when what it shows changes.
     scales: ScaleOverlay,
     bands: BandOverlay,
+    signal_layer: SignalOverlay,
     pointer_layer: PointerOverlay,
+    /// The signals the engine found.
+    found: RefCell<Rc<Vec<Found>>>,
     /// What is known about frequencies.
     plan: RefCell<Rc<Plan>>,
     /// What of it is shown.
@@ -142,6 +160,10 @@ pub struct SpectrumView {
     pub(super) view: Cell<Option<View>>,
     /// Centre frequency and sample rate of the receiver, in Hz.
     band: Cell<Option<(f64, f64)>>,
+    /// Until when the view stays where it is though the receiver moves:
+    /// set when the receiver is moved for a frequency the view already
+    /// shows.
+    held_until: Cell<Option<Instant>>,
     /// Centre and width asked for the first view.
     pub(super) start: Cell<(Option<f64>, Option<f64>)>,
     pub(super) display: Cell<DisplaySettings>,
@@ -184,6 +206,8 @@ impl ObjectImpl for SpectrumView {
         stack.set_child(Some(&self.area));
         stack.add_overlay(&self.scales);
         stack.add_overlay(&self.bands);
+        self.signal_layer.set_can_target(false);
+        stack.add_overlay(&self.signal_layer);
         stack.add_overlay(&self.pointer_layer);
         obj.append(&stack);
 
@@ -342,12 +366,58 @@ impl SpectrumView {
         {
             words.push_str(&format!(" · est. {}", estimate.rate(freq_hz).name()));
         }
+        // What was found there, if the pointer is on a signal.
+        if let Some(found) = self.found.borrow().iter().find(|f| f.contains(freq_hz)) {
+            if !words.is_empty() {
+                words.push_str(" · ");
+            }
+            words.push_str(&format!("signal {} wide, {}", found.width(), found.words()));
+        }
         words
     }
 
     pub(super) fn set_estimate(&self, estimate: Option<Estimate>) {
         if self.estimate.replace(estimate) != estimate {
             self.update_pointer();
+        }
+    }
+
+    pub(super) fn set_found(&self, found: Rc<Vec<Found>>) {
+        // The same report as before is the usual case between reports.
+        if Rc::ptr_eq(&self.found.borrow(), &found) {
+            return;
+        }
+        self.found.replace(found);
+        self.update_scales();
+    }
+
+    /// Where the signals found are marked, for the view as it is now.
+    fn signal_marks(&self) -> SignalMarks {
+        let Some(view) = self.view.get() else {
+            return SignalMarks::default();
+        };
+        let width = self.width();
+        let marks = self
+            .found
+            .borrow()
+            .iter()
+            .filter(|found| found.hi_hz >= view.f_lo() && found.lo_hz <= view.f_hi())
+            .map(|found| {
+                let tone = match found.what {
+                    Familiar::Known(_) => Tone::Known,
+                    Familiar::Seen => Tone::Seen,
+                    Familiar::New => Tone::New,
+                };
+                (
+                    view.x_of(found.lo_hz) * width,
+                    view.x_of(found.hi_hz) * width,
+                    tone,
+                )
+            })
+            .collect();
+        SignalMarks {
+            marks,
+            top: self.plot_height(),
         }
     }
 
@@ -413,10 +483,16 @@ impl SpectrumView {
                 self.set_view(view);
             }
             // Retuned, by this window or by anyone else: move the view by
-            // as much as the band moved, keeping the zoom.
+            // as much as the band moved, keeping the zoom. Not when the
+            // receiver was moved for a frequency the view was set to show.
             Some(mut view) => {
+                let held = self
+                    .held_until
+                    .get()
+                    .is_some_and(|until| Instant::now() < until);
                 if let Some((previous, _)) = previous
                     && previous != center
+                    && !held
                 {
                     view.center_hz += center - previous;
                     self.set_view(view);
@@ -508,6 +584,7 @@ impl SpectrumView {
             annotations: self.annotations.borrow().clone(),
             plot_height: self.plot_height(),
         });
+        self.signal_layer.set(self.signal_marks());
         // What is under the pointer may be something else now.
         self.update_pointer();
     }
@@ -654,6 +731,33 @@ impl SpectrumView {
     pub(super) fn show_all(&self) {
         if let Some((center, rate)) = self.band.get() {
             self.set_view(View::new(center, rate));
+        }
+    }
+
+    /// Shows a range of frequencies with a little room at each side, or
+    /// as much of it about its middle as the view can be zoomed out to.
+    pub(super) fn show_range(&self, lo_hz: f64, hi_hz: f64) {
+        if self.view.get().is_none() || hi_hz <= lo_hz {
+            return;
+        }
+        let span = ((hi_hz - lo_hz) * ROOM).clamp(View::MIN_SPAN_HZ, self.max_span());
+        self.set_view(View::new((lo_hz + hi_hz) / 2.0, span));
+    }
+
+    /// Makes sure a frequency just tuned to can be seen: centres the view
+    /// on it, keeping the zoom, unless it is in view already and clear of
+    /// the edges. If the receiver is being moved for it, the view stays
+    /// on the frequency and does not follow the receiver.
+    pub(super) fn show_tuned(&self, freq_hz: f64, receiver_moved: bool) {
+        if receiver_moved {
+            self.held_until.set(Some(Instant::now() + HOLD));
+        }
+        if let Some(mut view) = self.view.get() {
+            let x = view.x_of(freq_hz);
+            if !(IN_SIGHT..=1.0 - IN_SIGHT).contains(&x) {
+                view.center_hz = freq_hz;
+                self.set_view(view);
+            }
         }
     }
 

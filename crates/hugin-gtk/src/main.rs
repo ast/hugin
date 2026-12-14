@@ -8,18 +8,21 @@ mod context_menu;
 mod display_settings;
 mod edit;
 mod format;
+mod found;
 mod frequency_display;
 mod keys;
 mod net;
 mod param_group;
 mod param_step;
 mod passband_edit;
+mod retune;
 mod session;
 mod settings;
 mod side_panel;
 mod spectrum_view;
 mod status;
 mod status_bar;
+mod style;
 mod top_bar;
 mod window;
 
@@ -147,6 +150,7 @@ fn main() -> glib::ExitCode {
             return;
         }
         prefer_dark();
+        style::install();
         Window::open(app, args.clone());
     });
     // The command line has been handled above; GTK gets none of it.

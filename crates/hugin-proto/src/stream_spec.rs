@@ -21,4 +21,8 @@ pub enum StreamSpec {
         channel: ChannelId,
         codec: AudioCodec,
     },
+    /// The signals found in the wideband spectrum: what stands at least
+    /// `threshold_db` over the noise floor, told every `every_ms` of
+    /// signal in a `ServerMsg::Signals`.
+    Signals { threshold_db: f32, every_ms: u32 },
 }

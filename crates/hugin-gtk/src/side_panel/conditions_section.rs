@@ -1,21 +1,74 @@
-//! The conditions at the receiver: the sun, the space weather, and a
-//! rough guess at which bands carry over long distances.
+//! The conditions at the receiver, laid out as instruments are: every
+//! value in a place of its own that it keeps, what it is small above it,
+//! and colour only for what asks for attention. The sun and the space
+//! weather at the top, then where shortwave carries, then every band in
+//! order of frequency, green where it is open.
+//!
+//! The parts are widgets of their own: `TileView` (one instrument),
+//! `RangeBar` (where shortwave carries, drawn) and `BandTable` (the bands
+//! of a kind). What they show is worked out, without any widget, in
+//! `ConditionsModel`; this only lays them out and hands each its part.
 
+mod band_table;
+mod chip;
+mod level;
+mod model;
+mod range_bar;
+mod tile;
+mod tile_view;
+
+use super::panel_action::{ActionHandler, PanelAction};
+use band_table::BandTable;
 use gtk::glib;
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
-use hugin_bandplan::Kind;
-use hugin_prop::{Rating, Report};
+use hugin_prop::Report;
+use model::ConditionsModel;
+use range_bar::RangeBar;
 use std::cell::RefCell;
+use std::rc::Rc;
+use tile_view::TileView;
 
 mod imp {
     use super::*;
 
-    #[derive(Default)]
     pub struct ConditionsSection {
-        pub(super) text: gtk::Label,
-        /// What is shown: set again only when it changes.
-        pub(super) shown: RefCell<String>,
+        /// Said instead of the instruments when there is nothing to show.
+        pub(super) message: gtk::Label,
+        pub(super) instruments: gtk::Box,
+        pub(super) sun: TileView,
+        pub(super) storms: TileView,
+        pub(super) flux: TileView,
+        pub(super) kp: TileView,
+        pub(super) carries: TileView,
+        pub(super) range: RangeBar,
+        pub(super) amateur: BandTable,
+        pub(super) broadcast: BandTable,
+        /// The small print.
+        pub(super) note: gtk::Label,
+        /// What is shown: handed out again only when it changes.
+        pub(super) shown: RefCell<Option<ConditionsModel>>,
+        pub(super) on_action: RefCell<Option<ActionHandler>>,
+    }
+
+    impl Default for ConditionsSection {
+        fn default() -> Self {
+            ConditionsSection {
+                message: gtk::Label::new(None),
+                instruments: gtk::Box::new(gtk::Orientation::Vertical, 6),
+                sun: TileView::new("SUN"),
+                storms: TileView::new("STORMS"),
+                flux: TileView::new("SOLAR FLUX"),
+                kp: TileView::new("KP"),
+                carries: TileView::new("CARRIES FAR"),
+                range: RangeBar::new(),
+                amateur: BandTable::new("AMATEUR BANDS · METRES", 10),
+                broadcast: BandTable::new("BROADCAST BANDS · METRES", 7),
+                note: gtk::Label::new(None),
+                shown: RefCell::new(None),
+                on_action: RefCell::new(None),
+            }
+        }
     }
 
     #[glib::object_subclass]
@@ -30,10 +83,51 @@ mod imp {
             self.parent_constructed();
             let obj = self.obj();
             obj.set_orientation(gtk::Orientation::Vertical);
-            self.text.set_xalign(0.0);
-            self.text.set_wrap(true);
-            self.text.set_selectable(true);
-            obj.append(&self.text);
+            obj.set_spacing(8);
+
+            self.message.set_xalign(0.0);
+            self.message.set_wrap(true);
+            obj.append(&self.message);
+
+            // The sun and the storms, which are words, side by side;
+            // under them the numbers.
+            let row = |tiles: &[&TileView], even: bool| {
+                let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+                row.set_homogeneous(even);
+                for tile in tiles {
+                    row.append(*tile);
+                }
+                row
+            };
+            self.instruments
+                .append(&row(&[&self.sun, &self.storms], true));
+            self.instruments
+                .append(&row(&[&self.flux, &self.kp, &self.carries], false));
+            self.range.set_margin_top(2);
+            self.instruments.append(&self.range);
+            self.amateur.set_margin_top(4);
+            self.instruments.append(&self.amateur);
+            self.instruments.append(&self.broadcast);
+            obj.append(&self.instruments);
+
+            // A click on a band, in either table, asks for that band.
+            for table in [&self.amateur, &self.broadcast] {
+                table.on_pick(Rc::new(glib::clone!(
+                    #[weak]
+                    obj,
+                    move |lo_hz, hi_hz| {
+                        let handler = obj.imp().on_action.borrow().clone();
+                        if let Some(handler) = handler {
+                            handler(PanelAction::Band { lo_hz, hi_hz });
+                        }
+                    }
+                )));
+            }
+
+            self.note.set_xalign(0.0);
+            self.note.set_wrap(true);
+            self.note.add_css_class("tile-detail");
+            obj.append(&self.note);
         }
     }
 
@@ -47,129 +141,43 @@ glib::wrapper! {
         @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget, gtk::Orientable;
 }
 
-/// The words for a report, as Pango markup; without one, how to get one.
-/// `fetching` says why the space weather is missing or old, if there is
-/// something to say of that.
-pub fn words(report: Option<&Report>, fetching: &str) -> String {
-    let escape = |text: &str| glib::markup_escape_text(text).to_string();
-    let Some(report) = report else {
-        return "The engine has not been told where the receiver is. Start it with \
-                <tt>hugind --location 57.71,11.97</tt>, or say \
-                <tt>hugin-ctl location JO57xr</tt>."
-            .to_string();
-    };
-    let mut lines = vec![
-        escape(&report.place.to_string()),
-        format!("<b>Sun</b>  {}", escape(&report.sun_line())),
-    ];
-    let (Some(weather), Some(estimate)) = (report.weather_line(), report.estimate_line()) else {
-        lines.push(match fetching {
-            "" => "<b>Space weather</b>  not fetched yet".to_string(),
-            why => format!("<b>Space weather</b>  not at hand. {}", escape(why)),
-        });
-        lines.push(String::new());
-        lines.push(
-            "<small>Without it there is no estimate of the bands; everything else \
-             works as usual.</small>"
-                .to_string(),
-        );
-        return lines.join("\n");
-    };
-    lines.push(format!("<b>Space weather</b>  {}", escape(&weather)));
-    if !fetching.is_empty() {
-        lines.push(format!("<small>{}</small>", escape(fetching)));
-    }
-    lines.push(format!("<b>Estimate</b>  {}", escape(&estimate)));
-    for (kind, title) in [(Kind::Amateur, "Amateur"), (Kind::Broadcast, "Broadcast")] {
-        lines.push(String::new());
-        lines.push(format!("<b>{title} bands</b>"));
-        for (rating, colour) in [
-            (Rating::Good, "#57e389"),
-            (Rating::Fair, "#f8e45c"),
-            (Rating::Closed, "#9a9996"),
-        ] {
-            let bands = report.bands_rated(kind, rating);
-            if !bands.is_empty() {
-                lines.push(format!(
-                    "<span foreground=\"{colour}\">{}</span>  {}",
-                    rating.name(),
-                    escape(&bands)
-                ));
-            }
-        }
-    }
-    lines.push(String::new());
-    lines.push(
-        "<small>A rule of thumb from the sun's height and the space weather, \
-         not a measurement.</small>"
-            .to_string(),
-    );
-    lines.join("\n")
-}
-
 impl ConditionsSection {
     pub fn new() -> ConditionsSection {
         glib::Object::new()
+    }
+
+    pub fn on_action(&self, handler: ActionHandler) {
+        *self.imp().on_action.borrow_mut() = Some(handler);
     }
 
     /// Shows the conditions, or without a report how to get one, and why
     /// the space weather is missing or old, if `fetching` says.
     pub fn show(&self, report: Option<&Report>, fetching: &str) {
         let imp = self.imp();
-        let words = words(report, fetching);
-        if *imp.shown.borrow() != words {
-            imp.text.set_markup(&words);
-            imp.shown.replace(words);
+        let model = ConditionsModel::new(report, fetching);
+        if imp.shown.borrow().as_ref() == Some(&model) {
+            return;
         }
+        imp.message.set_text(&model.message);
+        imp.message.set_visible(!model.message.is_empty());
+        imp.instruments.set_visible(model.message.is_empty());
+        imp.sun.show(&model.sun);
+        imp.storms.show(&model.storms);
+        imp.flux.show(&model.flux);
+        imp.kp.show(&model.kp);
+        imp.carries.show(&model.carries);
+        imp.range.set(model.range);
+        imp.range.set_visible(model.range.is_some());
+        imp.amateur.show(&model.amateur);
+        imp.broadcast.show(&model.broadcast);
+        imp.note.set_text(&model.note);
+        imp.note.set_visible(!model.note.is_empty());
+        imp.shown.replace(Some(model));
     }
 }
 
 impl Default for ConditionsSection {
     fn default() -> Self {
         ConditionsSection::new()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use hugin_bandplan::{Plan, PlanFile, UtcTime};
-    use hugin_prop::SpaceWeather;
-    use hugin_types::Location;
-
-    #[test]
-    fn the_words_say_what_is_known_and_how_to_learn_the_rest() {
-        assert!(words(None, "").contains("hugind --location"));
-
-        let plan = Plan::from_files([PlanFile::parse(
-            "band = [{ name = \"40 m\", lo = 7_000_000, hi = 7_200_000, kind = \"amateur\" }]",
-        )
-        .unwrap()]);
-        let place = Location::new(57.71, 11.97).unwrap();
-        let now = UtcTime::from_date(2026, 12, 14, 9, 21);
-        let bare = Report::new(place, None, &plan, now);
-        // Off the net: said, with the reason, and that the rest works.
-        let text = words(Some(&bare), "It could not be fetched: no route <to> host");
-        assert!(text.contains("no route &lt;to&gt; host"), "{text}");
-        assert!(text.contains("everything else works as usual"));
-        let text = words(Some(&bare), "");
-        assert!(text.contains("JO57xr") && text.contains("<b>Sun</b>  day"));
-        assert!(text.contains("not fetched yet"));
-
-        let weather = SpaceWeather {
-            solar_flux: 105.0,
-            kp: 2.0,
-            radio_blackout: 0,
-            radiation_storm: 0,
-            geomagnetic_storm: 0,
-        };
-        let full = Report::new(place, Some((weather, now)), &plan, now);
-        let text = words(Some(&full), "It could not be refreshed: timed out");
-        assert!(text.contains("<small>It could not be refreshed: timed out</small>"));
-        assert!(text.contains("solar flux 105"));
-        assert!(text.contains(">good</span>  40 m"), "{text}");
-        // No heading for kinds of band there are none of... but one for each kind.
-        assert!(text.contains("<b>Broadcast bands</b>"));
-        assert!(text.contains("not a measurement"));
     }
 }

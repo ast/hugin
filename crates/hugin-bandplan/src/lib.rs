@@ -14,6 +14,7 @@ pub mod ncdxf;
 mod plan;
 mod plan_file;
 mod schedule;
+mod seen_log;
 mod segment;
 mod station;
 mod utc_time;
@@ -27,6 +28,7 @@ pub use kind::Kind;
 pub use plan::Plan;
 pub use plan_file::PlanFile;
 pub use schedule::Schedule;
+pub use seen_log::SeenLog;
 pub use segment::Segment;
 pub use station::Station;
 pub use utc_time::UtcTime;
@@ -48,6 +50,23 @@ pub fn cache_dir() -> PathBuf {
         .filter(|path| path.is_absolute())
         .unwrap_or_else(|| {
             PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".cache")
+        });
+    base.join("hugin")
+}
+
+/// The log of where signals have been seen, inside `data_dir`.
+pub const SEEN_FILE: &str = "seen.toml";
+
+/// Where what Hugin has gathered itself is kept: `$XDG_DATA_HOME/hugin`,
+/// or `~/.local/share/hugin`.
+pub fn data_dir() -> PathBuf {
+    let base = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .unwrap_or_else(|| {
+            PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
+                .join(".local")
+                .join("share")
         });
     base.join("hugin")
 }

@@ -118,6 +118,20 @@ enum Action {
         #[arg(long, default_value_t = 20)]
         fps: u8,
     },
+    /// List the signals the engine finds in the receiver's band: where
+    /// each is strongest, how wide it is, and what the band plan knows
+    /// there.
+    Signals {
+        /// How long to look before the list is printed.
+        #[arg(long, default_value_t = 3.0)]
+        seconds: f64,
+        /// How far over the noise floor a signal must stand, in dB.
+        #[arg(long, default_value_t = 10.0)]
+        threshold: f32,
+        /// ITU region whose band plan names the signals.
+        #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u8).range(1..=3))]
+        region: u8,
+    },
     /// Look things up in the band plan: bands, their segments and known
     /// stations. Needs no engine.
     Bandplan {
@@ -358,6 +372,11 @@ async fn main() -> Result<()> {
         Action::Start => run_command(&mut client, Command::StartStream).await?,
         Action::Stop => run_command(&mut client, Command::StopStream).await?,
         Action::Center { hz } => run_command(&mut client, Command::SetCenter(hz)).await?,
+        Action::Signals {
+            seconds,
+            threshold,
+            region,
+        } => signals(&mut client, seconds, threshold, region).await?,
         Action::Location { place: None } => match welcome.snapshot.location {
             Some(place) => println!("{place}"),
             None => println!("not set: hugin-ctl location 57.71,11.97, or hugind --location"),
@@ -673,6 +692,70 @@ async fn record_audio(client: &mut Client, channel: ChannelId, seconds: f64) -> 
 }
 
 /// Sends one command and waits for its result.
+/// Has the engine look for signals for a while and prints what it found
+/// last, with what the band plan knows of each.
+async fn signals(client: &mut Client, seconds: f64, threshold_db: f32, region: u8) -> Result<()> {
+    const SUB: u32 = 1;
+    let spec = StreamSpec::Signals {
+        threshold_db,
+        every_ms: 1000,
+    };
+    client
+        .send(&ClientMsg::Subscribe { sub: SUB, spec })
+        .await?;
+    let until = Instant::now() + Duration::from_secs_f64(seconds.max(1.5));
+    let mut found: Option<Vec<hugin_proto::Signal>> = None;
+    while Instant::now() < until || found.is_none() {
+        let wait = until.saturating_duration_since(Instant::now()) + Duration::from_secs(3);
+        let msg = tokio::time::timeout(wait, next_msg(client))
+            .await
+            .context("the engine reported no signals: is a receiver streaming?")??;
+        match msg {
+            ServerMsg::SubResult {
+                sub: SUB,
+                result: Err(reason),
+            } => bail!("the engine refused: {reason}"),
+            ServerMsg::Signals {
+                sub: SUB, signals, ..
+            } => found = Some(signals),
+            _ => {}
+        }
+    }
+
+    let now = hugin_bandplan::UtcTime::now();
+    let (plan, _) = hugin_bandplan::Plan::load(
+        region,
+        &hugin_bandplan::config_dir(),
+        &hugin_bandplan::cache_dir(),
+        now,
+    );
+    let found = found.unwrap_or_default();
+    for signal in &found {
+        // A sideband signal lies beside its dial frequency.
+        let known = plan
+            .on_air(signal.lo_hz - 300.0, signal.hi_hz + 300.0, now)
+            .into_iter()
+            .map(|station| station.name)
+            .collect::<Vec<_>>()
+            .join(", ");
+        let band = plan.describe(signal.peak_hz);
+        println!(
+            "{:>14.6} MHz  {:>7.0} Hz wide  {:>6.1} dBFS  {}{}",
+            signal.peak_hz / 1e6,
+            signal.width_hz(),
+            signal.peak_dbfs,
+            if known.is_empty() { "?" } else { &known },
+            if band.is_empty() {
+                String::new()
+            } else {
+                format!("  ({band})")
+            },
+        );
+    }
+    println!("{} signals", found.len());
+    Ok(())
+}
+
 async fn run_command(client: &mut Client, cmd: Command) -> Result<()> {
     const REQ: u32 = 1;
     client.send(&ClientMsg::Cmd { req: REQ, cmd }).await?;

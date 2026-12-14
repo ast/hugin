@@ -34,12 +34,14 @@ pub struct ActionStatus {
     /// The band strip and the station names are shown.
     pub bands: bool,
     pub labels: bool,
+    /// The engine is asked to look for signals.
+    pub signals: bool,
     pub has_channel: bool,
     pub has_device: bool,
 }
 
 /// Actions that need a channel to act on.
-const NEED_CHANNEL: [&str; 10] = [
+const NEED_CHANNEL: &[&str] = &[
     "bookmark-add",
     "bookmark-remove",
     "tune-step",
@@ -53,7 +55,10 @@ const NEED_CHANNEL: [&str; 10] = [
 ];
 
 /// Actions that need an open receiver.
-const NEED_DEVICE: [&str; 10] = [
+const NEED_DEVICE: &[&str] = &[
+    "signal-step",
+    "unknown-step",
+    "band-at",
     "band-step",
     "station-step",
     "tune",
@@ -132,11 +137,12 @@ impl Actions {
         set("mute", status.muted.to_variant());
         set("bands", status.bands.to_variant());
         set("labels", status.labels.to_variant());
+        set("signals", status.signals.to_variant());
         for (names, enabled) in [
             (NEED_CHANNEL, status.has_channel),
             (NEED_DEVICE, status.has_device),
         ] {
-            for name in names {
+            for name in names.iter().copied() {
                 if let Some(action) = self.by_name.get(name) {
                     action.set_enabled(enabled);
                 }
@@ -151,7 +157,7 @@ mod tests {
 
     #[test]
     fn what_needs_something_is_an_action() {
-        for name in NEED_CHANNEL.iter().chain(&NEED_DEVICE) {
+        for name in NEED_CHANNEL.iter().chain(NEED_DEVICE) {
             assert!(find(name).is_some(), "{name}");
         }
     }

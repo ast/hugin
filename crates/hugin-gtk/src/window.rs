@@ -8,6 +8,7 @@ use crate::args::{Args, Codec};
 use crate::context_menu::{self, MenuContent};
 use crate::display_settings::DisplaySettings;
 use crate::format::volume_gain;
+use crate::found::{self, Found};
 use crate::keys::{self, Binding, Scope};
 use crate::net::{self, Playback, SPECTRUM_SUB, UiEvent};
 use crate::session::Session;
@@ -18,11 +19,11 @@ use crate::status_bar::StatusBar;
 use crate::top_bar::{TopBar, TopBarAction};
 use gtk::prelude::*;
 use gtk::{gdk, glib};
-use hugin_bandplan::{Plan, UtcTime};
+use hugin_bandplan::{Plan, SEEN_FILE, SeenLog, UtcTime};
 use hugin_client::AudioOutput;
 use hugin_data::{EibiCache, Fetched, SwpcCache};
 use hugin_prop::{Report, SpaceWeather};
-use hugin_proto::{AudioCodec, ChannelStatus, Endpoint, WindowKind};
+use hugin_proto::{AudioCodec, ChannelStatus, Endpoint, ServerMsg, WindowKind};
 use hugin_types::Location;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::path::PathBuf;
@@ -70,6 +71,10 @@ pub struct Window {
     settings_path: PathBuf,
     /// What is known about frequencies: bands, stations, bookmarks.
     plan: RefCell<Rc<Plan>>,
+    /// The signals the engine found last, with what is known of each.
+    found: RefCell<Rc<Vec<Found>>>,
+    /// Where signals have been seen before.
+    seen: RefCell<SeenLog>,
     /// Where a fetch in the background reports how it went.
     fetched: async_channel::Sender<FetchOutcome>,
     /// A fetch of the schedules is under way.
@@ -138,6 +143,11 @@ impl Window {
         }
 
         let (fetched, fetches) = async_channel::unbounded();
+        let (seen, problem) =
+            SeenLog::load(&hugin_bandplan::data_dir().join(SEEN_FILE), UtcTime::now());
+        if let Some(problem) = problem {
+            eprintln!("hugin-gtk: the log of signals seen is not used: {problem}");
+        }
         let window = Rc::new(Window {
             app: app.clone(),
             actions: OnceCell::new(),
@@ -153,6 +163,8 @@ impl Window {
             settings: Cell::new(settings),
             settings_path,
             plan: RefCell::new(Rc::default()),
+            found: RefCell::new(Rc::default()),
+            seen: RefCell::new(seen),
             fetched,
             fetching: Cell::new(false),
             fetching_weather: Cell::new(false),
@@ -269,6 +281,8 @@ impl Window {
             window.fetch_weather(false);
         }
         window.show_conditions();
+        window.session.find_signals(settings.signals);
+        window.show_signals();
 
         window.save_periodically();
         window.watch_audio();
@@ -286,6 +300,12 @@ impl Window {
                     .connected(*welcome, self.args.mode.as_deref(), self.args.tune);
                 self.top_bar.set_modes(&self.session.demods());
                 self.refresh();
+            }
+            // A report of signals changes nothing else, and comes every
+            // second: only what shows the signals is brought up to date.
+            UiEvent::Msg(msg @ ServerMsg::Signals { .. }) => {
+                self.session.handle(msg);
+                self.on_signals();
             }
             UiEvent::Msg(msg) => {
                 let about_spectrum = self.session.handle(msg);
@@ -606,34 +626,75 @@ impl Window {
         self.keep(settings);
     }
 
+    /// Takes in what the engine found: says what is known of each
+    /// signal, notes them as seen, and shows them.
+    fn on_signals(&self) {
+        let now = UtcTime::now();
+        let signals = self.session.signals();
+        let found = found::classify(&signals, &self.plan.borrow(), &self.seen.borrow(), now);
+        {
+            let mut seen = self.seen.borrow_mut();
+            for signal in &signals {
+                seen.note(signal.peak_hz, now);
+            }
+        }
+        self.found.replace(Rc::new(found));
+        self.show_signals();
+    }
+
+    /// Shows the signals found: all on the display, those in view in the
+    /// panel.
+    fn show_signals(&self) {
+        let watching = self.settings.get().signals;
+        let found = if watching {
+            self.found.borrow().clone()
+        } else {
+            Rc::default()
+        };
+        let in_view: Vec<Found> = match self.view.shown_hz() {
+            Some((lo, hi)) => found
+                .iter()
+                .filter(|found| found.hi_hz >= lo && found.lo_hz <= hi)
+                .cloned()
+                .collect(),
+            None => Vec::new(),
+        };
+        self.panel.show_signals(&in_view, watching);
+        self.view.set_found(found);
+    }
+
+    /// Tunes the channel to a frequency, wherever it is, and makes sure
+    /// it can be seen. This is the one way the program tunes, whatever
+    /// asked for it: a click, a key, a list, a script.
+    ///
+    /// The receiver is only moved when the frequency is out of its reach
+    /// (`retune`). The view is left alone if the frequency is in it, and
+    /// centred on the frequency if not, whether or not the receiver moved.
+    fn tune_to(&self, freq_hz: f64) {
+        let receiver_moved = self.session.tune_anywhere(freq_hz);
+        self.view.show_tuned(freq_hz, receiver_moved);
+    }
+
+    /// Goes to a band: tunes to its middle, by the same rule as any
+    /// tuning, and shows the whole of it, as far as the receiver's width
+    /// allows.
+    fn go_to_band(&self, lo_hz: f64, hi_hz: f64) {
+        let middle = ((lo_hz + hi_hz) / 2.0 / 1000.0).round() * 1000.0;
+        self.tune_to(middle);
+        self.view.show_range(lo_hz, hi_hz);
+        self.refresh();
+    }
+
     /// Tunes to a known frequency, in its mode if it names one that
     /// there is.
     fn tune_station(&self, freq_hz: f64, mode: Option<&str>) {
-        self.session.tune_anywhere(freq_hz);
+        self.tune_to(freq_hz);
         if let Some(id) = mode.and_then(|mode| self.session.resolve_mode(mode))
             && self.session.mode().as_deref() != Some(id.as_str())
         {
             self.session.set_mode(id);
         }
-        self.bring_into_view(freq_hz);
         self.refresh();
-    }
-
-    /// Moves the view to a frequency the receiver has in its band already,
-    /// if it is out of sight. When the receiver has to be retuned for it,
-    /// the view follows the receiver by itself.
-    fn bring_into_view(&self, freq_hz: f64) {
-        let in_band = self
-            .session
-            .band()
-            .is_some_and(|(center, rate)| (freq_hz - center).abs() <= 0.45 * rate);
-        let in_view = self
-            .view
-            .shown_hz()
-            .is_some_and(|(lo, hi)| (lo..=hi).contains(&freq_hz));
-        if in_band && !in_view {
-            self.view.center_on(freq_hz);
-        }
     }
 
     /// Shows the program's state in its actions: what menus mark as chosen
@@ -663,6 +724,7 @@ impl Window {
             muted: self.muted.get(),
             bands: self.settings.get().annotations.bands,
             labels: self.settings.get().annotations.labels,
+            signals: self.settings.get().signals,
             has_channel: self.session.channel().is_some(),
             has_device: self.session.band().is_some(),
         });
@@ -813,8 +875,9 @@ impl Window {
             ViewAction::Menu { x, y, freq_hz } => self.show_menu(x, y, freq_hz),
             ViewAction::ViewChanged => {
                 self.subscribe_spectrum();
-                // Other stations are in view now.
+                // Other stations and signals are in view now.
                 self.show_plan();
+                self.show_signals();
             }
             ViewAction::Display(display) => {
                 self.panel.show_display(display);
@@ -859,6 +922,10 @@ impl Window {
             PanelAction::Bookmark => self.perform(Act::BookmarkAdd(String::new())),
             PanelAction::Bands(shown) => self.perform(Act::Bands(shown)),
             PanelAction::Labels(shown) => self.perform(Act::Labels(shown)),
+            PanelAction::Signal(peak_hz) => self.tune_station(peak_hz.round(), None),
+            PanelAction::FindSignals(wanted) => self.perform(Act::Signals(wanted)),
+            // The band as the action finds it: the one its middle is in.
+            PanelAction::Band { lo_hz, hi_hz } => self.perform(Act::BandAt((lo_hz + hi_hz) / 2.0)),
         }
     }
 
@@ -904,6 +971,10 @@ impl Window {
     /// Writes the settings if they have changed since they were last
     /// written.
     fn save_now(&self) {
+        // The log of signals seen only writes when it has something new.
+        if let Err(reason) = self.seen.borrow_mut().save() {
+            eprintln!("hugin-gtk: cannot save the log of signals seen: {reason}");
+        }
         if !self.save_pending.replace(false) {
             return;
         }

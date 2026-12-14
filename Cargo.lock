@@ -975,6 +975,7 @@ dependencies = [
 name = "hugin-dsp"
 version = "0.1.0"
 dependencies = [
+ "fastrand",
  "hugin-testsig",
  "num-complex",
  "rustfft",

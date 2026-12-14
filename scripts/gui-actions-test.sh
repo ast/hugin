@@ -33,6 +33,8 @@ export XDG_RUNTIME_DIR=$runtime
 export XDG_CONFIG_HOME=$runtime/config
 # Nothing fetched earlier is shown, and nothing is fetched.
 export XDG_CACHE_HOME=$runtime/cache
+# The log of signals seen is this run's own.
+export XDG_DATA_HOME=$runtime/data
 unset WAYLAND_DISPLAY DISPLAY SWAYSOCK
 printf 'output HEADLESS-1 resolution 1280x720\ndefault_border none\n' > "$runtime/sway.conf"
 
@@ -147,6 +149,27 @@ act view-all; shot plan
 act bookmark-remove
 grep -q 'test net' "$bookmarks" 2>/dev/null && { echo "FAIL  bookmark-remove left it"; failed=1; } || echo "ok    bookmark-remove"
 
+# The signals the engine finds: the simulator's six stations, of which the
+# strongest line of each is stepped to, to within the width of an FFT bin.
+# A report comes every second.
+found=$(ctl signals --seconds 2 | tail -1)
+case "$found" in
+    # Six stations; the lines of some are told apart, and whether those of
+    # the AM station with the 1 kHz tone are, differs from report to report.
+    "9 signals"|"10 signals"|"11 signals") echo "ok    the engine finds the scene's signals" ;;
+    *) echo "FAIL  the engine found '$found'"; failed=1 ;;
+esac
+state_of signals | grep -q true && echo "ok    signals are looked for from the start" || { echo "FAIL  signals is not on"; failed=1; }
+sleep 1.5
+act tune 7040000.0
+act signal-step 1;                  expect "signal-step up"      "70500"
+act signal-step "int32 -1";         expect "signal-step down"    "70300"
+act unknown-step 2;                 expect "unknown-step"        "71181"
+act view-all; shot signals
+act signals
+state_of signals | grep -q false && echo "ok    signals switched off" || { echo "FAIL  signals still on"; failed=1; }
+act signals
+
 # Where the receiver is, is the engine's to know.
 ctl location | grep -q "not set" && echo "ok    no location to begin with" || { echo "FAIL  a location from nowhere"; failed=1; }
 ctl location 57.71,11.97
@@ -154,6 +177,28 @@ ctl location | grep -q "JO57xr" && echo "ok    location set" || { echo "FAIL  lo
 sleep 0.5; shot conditions
 ctl location none
 ctl location | grep -q "not set" && echo "ok    location forgotten" || { echo "FAIL  location still set"; failed=1; }
+
+# Tuning far outside the receiver's band moves the receiver, so that the
+# frequency lies a quarter of the sample rate from its centre, and the view
+# shows the frequency wherever it was looking before.
+center() { ctl hello | grep -m1 "center_hz" | tr -d ' ,'; }
+act tune 7150000.0
+[ "$(center)" = "center_hz:7100000.0" ] && echo "ok    within reach the receiver stays" || { echo "FAIL  the receiver moved to $(center)"; failed=1; }
+act zoom 0.2; act pan 4.0
+act tune 14074000.0;                expect "tune far away"       "14074000 Hz"
+sleep 0.6
+[ "$(center)" = "center_hz:14266000.0" ] && echo "ok    the receiver is moved a quarter band off" || { echo "FAIL  the receiver is at $(center)"; failed=1; }
+shot retuned
+act tune 14100000.0
+[ "$(center)" = "center_hz:14266000.0" ] && echo "ok    and stays for what is now within reach" || { echo "FAIL  the receiver moved to $(center)"; failed=1; }
+
+# Going to a band, as a click on it in the conditions does: its middle is
+# tuned, by the same rule, and the whole of it shown.
+act band-at 7100000.0;              expect "band-at"             "7100000 Hz"
+act band-at 21200000.0;             expect "band-at far away"    "21225000 Hz"
+sleep 0.6
+[ "$(center)" = "center_hz:21417000.0" ] && echo "ok    and the receiver follows" || { echo "FAIL  the receiver is at $(center)"; failed=1; }
+shot band
 
 # A second start brings up the first and goes away; another name runs beside it.
 if client 2> "$runtime/second.log"; then

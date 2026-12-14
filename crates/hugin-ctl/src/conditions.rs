@@ -18,8 +18,13 @@ pub fn run(place: Location, region: u8) {
     };
     println!("weather:  {weather}");
     println!("estimate: {estimate}");
-    for (name, kind, rating) in &report.bands {
-        println!("  {name:<8} {:<10} {}", kind.name(), rating.name());
+    for band in &report.bands {
+        println!(
+            "  {:<8} {:<10} {}",
+            band.name,
+            band.kind.name(),
+            band.rating.name()
+        );
     }
     println!("A rule of thumb from the sun's height and the space weather, not a measurement.");
 }

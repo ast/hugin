@@ -104,6 +104,7 @@ pub fn build(content: &MenuContent) -> gio::Menu {
     display.append_submenu(Some("Trace decay"), &decays);
     display.append_item(&plain("Band strip", "bands"));
     display.append_item(&plain("Station names", "labels"));
+    display.append_item(&plain("Signals found", "signals"));
     display.append_item(&plain("Settings panel", "panel"));
     menu.append_section(None, &display);
 

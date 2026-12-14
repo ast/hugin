@@ -4,9 +4,10 @@
 
 use crate::edit::Edit;
 use crate::format::{tune_step, volume_gain};
-use crate::net::{AUDIO_SUB, SPECTRUM_SUB};
+use crate::net::{AUDIO_SUB, SIGNALS_SUB, SPECTRUM_SUB};
 use crate::param_step::stepped;
 use crate::passband_edit::edge_change;
+use crate::retune;
 use crate::spectrum_view::{Edge, SpectrumRequest};
 use crate::status::{ReceiverStatus, Status};
 use hugin_client::AudioSink;
@@ -25,6 +26,9 @@ const MAX_FPS: u8 = 25;
 /// Looks at the sound card (`Session::check_audio`) for which a dropout
 /// stays in the status line.
 const DROPOUTS_SHOWN_FOR: u32 = 10;
+
+/// How far over the noise floor a signal must stand to be told of, in dB.
+const SIGNAL_THRESHOLD_DB: f32 = 10.0;
 
 /// The demodulator used when nothing else was asked for.
 const DEFAULT_MODE: &str = "usb";
@@ -56,6 +60,9 @@ pub struct Session {
     /// first: the command's number, the change, and the change that would
     /// undo it.
     pending: RefCell<Vec<(u32, Edit, Option<Edit>)>>,
+    /// The signals the engine found last, if it is asked to look.
+    signals: RefCell<Vec<hugin_proto::Signal>>,
+    signals_wanted: Cell<bool>,
     /// What the sound card last reported as having gone wrong.
     audio_error: RefCell<String>,
     /// Times the sound had broken up when last looked at.
@@ -83,6 +90,8 @@ impl Session {
             mode: RefCell::new(None),
             spectrum_subscribed: Cell::new(false),
             next_req: Cell::new(1),
+            signals: RefCell::new(Vec::new()),
+            signals_wanted: Cell::new(false),
             audio_error: RefCell::new(String::new()),
             audio_dropouts: Cell::new(0),
             quiet_checks: Cell::new(DROPOUTS_SHOWN_FOR),
@@ -394,6 +403,30 @@ impl Session {
         *self.fault.borrow_mut() = fault;
     }
 
+    /// Asks the engine to look for signals and tell of them every second,
+    /// or to stop.
+    pub fn find_signals(&self, wanted: bool) {
+        self.signals_wanted.set(wanted);
+        let msg = if wanted {
+            ClientMsg::Subscribe {
+                sub: SIGNALS_SUB,
+                spec: StreamSpec::Signals {
+                    threshold_db: SIGNAL_THRESHOLD_DB,
+                    every_ms: 1000,
+                },
+            }
+        } else {
+            self.signals.borrow_mut().clear();
+            ClientMsg::Unsubscribe { sub: SIGNALS_SUB }
+        };
+        let _ = self.to_engine.send(msg);
+    }
+
+    /// The signals the engine found last.
+    pub fn signals(&self) -> Vec<hugin_proto::Signal> {
+        self.signals.borrow().clone()
+    }
+
     /// Asks the engine for the spectrum the display wants.
     pub fn subscribe_spectrum(&self, request: SpectrumRequest) {
         let spec = StreamSpec::Spectrum {
@@ -421,27 +454,32 @@ impl Session {
     }
 
     /// Tunes to a frequency the user asked for, wherever it is. If the
-    /// receiver's band does not reach it, the receiver is moved so that it
-    /// does, keeping the channel where it sat within the band if possible.
-    pub fn tune_anywhere(&self, freq_hz: f64) {
-        if let Some((center, rate)) = self.band()
-            && (freq_hz - center).abs() > 0.45 * rate
-        {
-            let offset = self
-                .channel()
-                .map_or(0.0, |channel| channel.freq_hz - center)
-                .clamp(-0.25 * rate, 0.25 * rate);
-            self.send(Command::SetCenter(freq_hz - offset));
+    /// receiver does not reach it, the receiver is moved first, by the
+    /// rule in `retune`. Returns whether the receiver was moved.
+    pub fn tune_anywhere(&self, freq_hz: f64) -> bool {
+        let new_center = {
+            let state = self.state.borrow();
+            state.device.as_ref().and_then(|device| {
+                retune::center_for(
+                    freq_hz,
+                    device.center_hz,
+                    device.sample_rate,
+                    &device.freq_ranges,
+                )
+            })
+        };
+        if let Some(center_hz) = new_center {
+            self.send(Command::SetCenter(center_hz));
         }
         self.tune(freq_hz);
+        new_center.is_some()
     }
 
-    /// Tunes the channel `steps` steps of `step_hz`, landing on multiples
-    /// of the step.
-    pub fn tune_steps(&self, steps: i32, step_hz: f64) {
-        if let Some(channel) = self.channel() {
-            self.tune_anywhere(tune_step(channel.freq_hz, steps, step_hz));
-        }
+    /// The frequency `steps` steps of `step_hz` from the channel's, on
+    /// multiples of the step.
+    pub fn stepped(&self, steps: i32, step_hz: f64) -> Option<f64> {
+        self.channel()
+            .map(|channel| tune_step(channel.freq_hz, steps, step_hz))
     }
 
     /// Moves the channel to `freq_hz`, creating it on first use.
@@ -508,6 +546,10 @@ impl Session {
     pub fn connected(&self, welcome: Welcome, mode: Option<&str>, tune: Option<f64>) {
         *self.state.borrow_mut() = welcome.snapshot;
         *self.demods.borrow_mut() = welcome.demods;
+        // A new connection knows nothing of what the old one asked for.
+        if self.signals_wanted.get() {
+            self.find_signals(true);
+        }
 
         let chosen = {
             let demods = self.demods.borrow();
@@ -560,6 +602,17 @@ impl Session {
                     self.creating.set(false);
                 }
                 *self.refusal.borrow_mut() = result.err().unwrap_or_default();
+                false
+            }
+            ServerMsg::Signals {
+                sub: SIGNALS_SUB,
+                signals,
+                ..
+            } => {
+                // A report that was on its way when looking was stopped.
+                if self.signals_wanted.get() {
+                    *self.signals.borrow_mut() = signals;
+                }
                 false
             }
             ServerMsg::SubResult {

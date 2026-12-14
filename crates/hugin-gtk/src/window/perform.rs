@@ -17,11 +17,15 @@ impl Window {
     pub(super) fn perform(&self, act: Act) {
         let session = &self.session;
         match act {
-            Act::Tune(hz) => session.tune_anywhere(hz),
-            Act::TuneStep(hz) => session.tune_steps(hz.signum(), hz.abs() as f64),
+            Act::Tune(hz) => self.tune_to(hz),
+            Act::TuneStep(hz) => {
+                if let Some(to) = session.stepped(hz.signum(), hz.abs() as f64) {
+                    self.tune_to(to);
+                }
+            }
             Act::TuneHere => {
                 if let Some(hz) = self.view.here_hz() {
-                    session.tune_anywhere(hz);
+                    self.tune_to(hz);
                 }
             }
             Act::Center(hz) => session.send(Command::SetCenter(hz)),
@@ -132,6 +136,39 @@ impl Window {
             Act::Mute(muted) => self.set_volume(self.volume.get(), muted),
             Act::Bands(shown) => self.set_annotations(|annotations| annotations.bands = shown),
             Act::Labels(shown) => self.set_annotations(|annotations| annotations.labels = shown),
+            Act::Signals(wanted) => {
+                let mut settings = self.settings.get();
+                settings.signals = wanted;
+                self.keep(settings);
+                session.find_signals(wanted);
+                self.show_signals();
+            }
+            Act::SignalStep(steps) => {
+                if let Some(peak_hz) = self.signal_stepped(steps, false) {
+                    self.tune_station(peak_hz, None);
+                    return;
+                }
+            }
+            Act::UnknownStep(steps) => {
+                if let Some(peak_hz) = self.signal_stepped(steps, true) {
+                    self.tune_station(peak_hz, None);
+                    return;
+                }
+            }
+            Act::BandAt(hz) => {
+                let band = self
+                    .plan
+                    .borrow()
+                    .band_at(hz)
+                    .map(|band| (band.lo_hz, band.hi_hz));
+                match band {
+                    Some((lo_hz, hi_hz)) => {
+                        self.go_to_band(lo_hz, hi_hz);
+                        return;
+                    }
+                    None => eprintln!("hugin-gtk: {hz} Hz is in no band of the plan"),
+                }
+            }
             Act::BandStep(steps) => {
                 if let Some(band) = self.stepped(steps, |plan, hz, up| {
                     plan.next_band(hz, up).map(|band| band.lo_hz)
@@ -223,6 +260,18 @@ impl Window {
             }
         }
         (hz != start).then_some(hz)
+    }
+
+    /// Where the signal `steps` on from the channel is strongest, among
+    /// all that were found or only those the band plan does not name.
+    fn signal_stepped(&self, steps: i32, unknown_only: bool) -> Option<f64> {
+        let from = self
+            .tuned_hz()
+            .or(self.session.band().map(|(center, _)| center))?;
+        crate::found::stepped(&self.found.borrow(), from, steps, |found| {
+            !unknown_only || found.unknown()
+        })
+        .map(|found| found.peak_hz.round())
     }
 
     /// Changes the bookmarks file and shows what it holds now. The file
