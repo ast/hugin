@@ -68,6 +68,7 @@ const DISPLAY: &[(&str, &str)] = &[
     ("b", "app.bands"),
     ("n", "app.labels"),
     ("s", "app.signals"),
+    ("i", "app.identify"),
     ("k", "app.signal-step(1)"),
     ("j", "app.signal-step(-1)"),
     ("<Shift>k", "app.unknown-step(1)"),

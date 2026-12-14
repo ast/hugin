@@ -31,12 +31,14 @@ trap cleanup EXIT
 
 export XDG_RUNTIME_DIR=$runtime
 export XDG_CONFIG_HOME=$runtime/config
-# Nothing fetched earlier is shown, and nothing is fetched.
-export XDG_CACHE_HOME=$runtime/cache
+# Nothing fetched earlier is shown, unless HUGIN_CACHE names a cache
+# directory to show from, and nothing is fetched. SCREEN is the size of
+# the screen, for screenshots of more than fits on 1280x720.
+export XDG_CACHE_HOME=${HUGIN_CACHE:-$runtime/cache}
 # The log of signals seen is this run's own.
 export XDG_DATA_HOME=$runtime/data
 unset WAYLAND_DISPLAY DISPLAY SWAYSOCK
-printf 'output HEADLESS-1 resolution 1280x720\ndefault_border none\n' > "$runtime/sway.conf"
+printf 'output HEADLESS-1 mode --custom %s\ndefault_border none\n' "${SCREEN:-1280x720}" > "$runtime/sway.conf"
 
 socket="unix:$runtime/hugind.sock"
 target/debug/hugind --listen "$socket" --device sim 2> "$runtime/hugind.log" &
@@ -169,6 +171,12 @@ act view-all; shot signals
 act signals
 state_of signals | grep -q false && echo "ok    signals switched off" || { echo "FAIL  signals still on"; failed=1; }
 act signals
+
+# Identifying the signal the channel is on. Without the catalogue, and
+# fetching nothing, there is only that to say; the program carries on.
+act tune 7050000.0; sleep 1.2
+act identify; sleep 0.5; shot identify
+expect "identify leaves the channel alone" "7050000 Hz"
 
 # Where the receiver is, is the engine's to know.
 ctl location | grep -q "not set" && echo "ok    no location to begin with" || { echo "FAIL  a location from nowhere"; failed=1; }

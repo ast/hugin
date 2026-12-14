@@ -39,6 +39,8 @@ pub enum PanelAction {
     Signal(f64),
     /// Look for signals, or stop.
     FindSignals(bool),
+    /// Say what the signal the channel is on may be.
+    Identify,
     /// A band was chosen: go to it. Its edges, in Hz.
     Band {
         lo_hz: f64,

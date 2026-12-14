@@ -155,6 +155,10 @@ impl Window {
                     return;
                 }
             }
+            Act::Identify => {
+                self.identify();
+                return;
+            }
             Act::BandAt(hz) => {
                 let band = self
                     .plan

@@ -169,8 +169,32 @@ frequencies show the beacon whose turn it is (`ncdxf::on_air`, worked out
 from the clock alone). Time is always passed in, never read inside the
 crate's queries, so everything is testable at a fixed moment.
 
-The last stage (identification of a signal against sigidwiki) is outlined
-in the plan this came from; nothing of it exists yet.
+## Identifying a signal
+
+`hugin-sigid` has a `Catalog` of `KnownSignal`s, the kinds of signal the
+Signal Identification Guide (sigidwiki.com) lists, and matches a signal
+against it by where it is and how wide (`Catalog::identify` gives
+`Candidate`s with a score for ranking and the reason in words). A
+frequency the kind is listed at counts for more than lying somewhere in a
+wide range; a width far from the listed ones rules a kind out.
+
+The wiki states no licence for its contents. So:
+
+- Nothing of the catalogue comes with the program, and never may.
+- Only facts are taken (name, frequencies, widths, mode, modulation,
+  location, the page's address): no descriptions, pictures or recordings.
+  A candidate links to its page for those.
+- It is fetched only when the user asks: `hugin-ctl data signals`, or the
+  first `identify` in the client. Never in the background, and not by
+  `data update`. `SigidCache` asks in pages of 500 with ten seconds
+  between, as the wiki's robots.txt asks; the whole catalogue is two
+  requests, kept in `~/.cache/hugin/sigidwiki/` for a month.
+
+`hugin-ctl identify HZ [--width HZ]` lists candidates. In the client, the
+action `identify` (key `i`, the "Identify" section, the context menu)
+takes the signal the engine found within the channel's passband
+(`identify::Subject::of_channel`), or just the tuned frequency if none
+was found, and lists what it may be; a row opens the wiki page.
 
 ## Finding signals
 
@@ -293,7 +317,10 @@ not depend on it. It fetches two things:
   and set the receiver's place and what follows from it; `hugin-ctl
   signals` lists the signals the engine finds.
 - `hugin-data` — fetches and caches data from elsewhere (EiBi schedules,
-  NOAA space weather) with `ureq`. Blocking; callers use a thread.
+  NOAA space weather, and on request the sigidwiki catalogue) with
+  `ureq`. Blocking; callers use a thread.
+- `hugin-sigid` — a catalogue of known kinds of signal and the matching
+  of a found signal against it. Pure; serde for the cached catalogue.
 - `hugin-prop` — conditions at the receiver from place, time and space
   weather: `Sun`, `SpaceWeather`, `Estimate`, `Report`. Pure arithmetic.
 - `hugin-bandplan` — what is known about frequencies: `Band`s with

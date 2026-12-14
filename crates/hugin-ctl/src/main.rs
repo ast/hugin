@@ -3,6 +3,7 @@
 mod bandplan;
 mod conditions;
 mod data;
+mod identify;
 
 use anyhow::{Context, Result, anyhow, bail};
 use bandplan::BandplanAction;
@@ -131,6 +132,20 @@ enum Action {
         /// ITU region whose band plan names the signals.
         #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u8).range(1..=3))]
         region: u8,
+    },
+    /// What kind of signal something may be, from where it is and how
+    /// wide: the best fits among the kinds the Signal Identification
+    /// Guide lists, each with its page. Needs the catalogue (`hugin-ctl
+    /// data signals`) and no engine.
+    Identify {
+        /// Where the signal is, in Hz.
+        hz: f64,
+        /// How wide it is, in Hz, if that is known.
+        #[arg(long)]
+        width: Option<f64>,
+        /// How many candidates to list.
+        #[arg(long, default_value_t = 10)]
+        most: usize,
     },
     /// Look things up in the band plan: bands, their segments and known
     /// stations. Needs no engine.
@@ -289,6 +304,7 @@ async fn main() -> Result<()> {
     match args.action {
         Action::Bandplan { region, action } => return bandplan::run(region, action),
         Action::Data { action } => return data::run(action),
+        Action::Identify { hz, width, most } => return identify::run(hz, width, most),
         // With a place given there is nothing to ask an engine.
         Action::Conditions {
             location: Some(place),
@@ -303,7 +319,7 @@ async fn main() -> Result<()> {
     let (mut client, welcome) = Client::connect(&endpoint, "hugin-ctl").await?;
 
     match args.action {
-        Action::Bandplan { .. } | Action::Data { .. } => {
+        Action::Bandplan { .. } | Action::Data { .. } | Action::Identify { .. } => {
             unreachable!("carried out before connecting")
         }
         Action::Hello => println!("{welcome:#?}"),

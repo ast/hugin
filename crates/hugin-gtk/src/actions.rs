@@ -42,6 +42,7 @@ pub struct ActionStatus {
 
 /// Actions that need a channel to act on.
 const NEED_CHANNEL: &[&str] = &[
+    "identify",
     "bookmark-add",
     "bookmark-remove",
     "tune-step",

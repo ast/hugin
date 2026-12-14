@@ -74,6 +74,8 @@ pub enum Act {
     /// Tune to the signal so many up or down of those the band plan does
     /// not name.
     UnknownStep(i32),
+    /// Say what the signal the channel is on may be.
+    Identify,
     /// Go to the band a frequency in Hz is in: tune to its middle and
     /// show the whole of it.
     BandAt(f64),
@@ -366,6 +368,12 @@ pub const ACTIONS: &[ActionSpec] = &[
         "Tune to the signal so many up or down that the band plan does not name",
     ),
     spec(
+        "identify",
+        Param::None,
+        State::None,
+        "Say what the signal the channel is on may be, by the catalogue of sigidwiki.com",
+    ),
+    spec(
         "band-at",
         Param::Float,
         State::None,
@@ -482,6 +490,7 @@ impl Act {
             "signals" => on().map(Act::Signals),
             "signal-step" => int().map(Act::SignalStep),
             "unknown-step" => int().map(Act::UnknownStep),
+            "identify" => plain(Act::Identify),
             "band-at" => float().map(Act::BandAt),
             "band-step" => int().map(Act::BandStep),
             "station-step" => int().map(Act::StationStep),

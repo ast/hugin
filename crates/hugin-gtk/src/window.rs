@@ -9,6 +9,7 @@ use crate::context_menu::{self, MenuContent};
 use crate::display_settings::DisplaySettings;
 use crate::format::volume_gain;
 use crate::found::{self, Found};
+use crate::identify::{Identified, Subject};
 use crate::keys::{self, Binding, Scope};
 use crate::net::{self, Playback, SPECTRUM_SUB, UiEvent};
 use crate::session::Session;
@@ -21,9 +22,10 @@ use gtk::prelude::*;
 use gtk::{gdk, glib};
 use hugin_bandplan::{Plan, SEEN_FILE, SeenLog, UtcTime};
 use hugin_client::AudioOutput;
-use hugin_data::{EibiCache, Fetched, SwpcCache};
+use hugin_data::{EibiCache, Fetched, SigidCache, SwpcCache};
 use hugin_prop::{Report, SpaceWeather};
 use hugin_proto::{AudioCodec, ChannelStatus, Endpoint, ServerMsg, WindowKind};
+use hugin_sigid::Catalog;
 use hugin_types::Location;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::path::PathBuf;
@@ -48,6 +50,7 @@ const WEATHER_RETRY_S: i64 = 600;
 enum FetchOutcome {
     Schedules(Result<Fetched, String>),
     Weather(Result<SpaceWeather, String>),
+    Catalog(Result<Catalog, String>),
 }
 
 pub struct Window {
@@ -91,6 +94,10 @@ pub struct Window {
     weather_problem: RefCell<String>,
     /// The space weather and when it was fetched, if it has been.
     weather: Cell<Option<(SpaceWeather, UtcTime)>>,
+    /// The kinds of signal that are known, once that has been fetched.
+    catalog: RefCell<Option<Rc<Catalog>>>,
+    /// Where the identification last asked for stands.
+    identified: RefCell<Identified>,
     /// The place and the minute the conditions were last shown for.
     conditions_for: Cell<(Option<Location>, i64)>,
     /// The ten seconds the band plan was last shown for: the beacons
@@ -173,6 +180,12 @@ impl Window {
             schedules_problem: RefCell::new(String::new()),
             weather_problem: RefCell::new(String::new()),
             weather: Cell::new(SwpcCache::new(&hugin_bandplan::cache_dir()).load()),
+            catalog: RefCell::new(
+                SigidCache::new(&hugin_bandplan::cache_dir())
+                    .load()
+                    .map(Rc::new),
+            ),
+            identified: RefCell::new(Identified::Idle),
             conditions_for: Cell::new((None, 0)),
             plan_shown_at: Cell::new(0),
             rows_seen: Cell::new(0),
@@ -381,6 +394,8 @@ impl Window {
         self.view.set_band(band);
 
         self.show_plan();
+        self.panel
+            .show_identified(&self.identified.borrow(), channel.is_some());
         // The engine may just have been told where it is.
         if self.place() != self.conditions_for.get().0 {
             self.show_conditions();
@@ -596,6 +611,14 @@ impl Window {
                     }
                 }
             }
+            FetchOutcome::Catalog(outcome) => match outcome {
+                Ok(catalog) => {
+                    self.catalog.replace(Some(Rc::new(catalog)));
+                    // What was asked while there was none is answered now.
+                    self.identify();
+                }
+                Err(reason) => self.set_identified(Identified::Failed(reason)),
+            },
             FetchOutcome::Weather(outcome) => {
                 self.fetching_weather.set(false);
                 self.weather_problem
@@ -640,6 +663,46 @@ impl Window {
         }
         self.found.replace(Rc::new(found));
         self.show_signals();
+    }
+
+    /// Says what the signal the channel is on may be, by the catalogue
+    /// of known kinds of signal. Without a catalogue it is fetched first:
+    /// asking for an identification is asking for that, and it happens at
+    /// no other time.
+    pub(super) fn identify(&self) {
+        let Some(channel) = self.session.channel() else {
+            return;
+        };
+        let catalog = self.catalog.borrow().clone();
+        let Some(catalog) = catalog else {
+            if self.args.offline {
+                self.set_identified(Identified::Failed(
+                    "Started with --offline: nothing is fetched. `hugin-ctl data signals` \
+                     fetches the catalogue."
+                        .to_string(),
+                ));
+            } else if *self.identified.borrow() != Identified::Fetching {
+                self.set_identified(Identified::Fetching);
+                let cache = SigidCache::new(&hugin_bandplan::cache_dir());
+                let report = self.fetched.clone();
+                std::thread::spawn(move || {
+                    let _ = report.send_blocking(FetchOutcome::Catalog(cache.update(|_| {})));
+                });
+            }
+            return;
+        };
+        let passband = (
+            channel.freq_hz + channel.passband.0 as f64,
+            channel.freq_hz + channel.passband.1 as f64,
+        );
+        let subject = Subject::of_channel(channel.freq_hz, passband, &self.found.borrow());
+        self.set_identified(Identified::by(&catalog, subject));
+    }
+
+    fn set_identified(&self, identified: Identified) {
+        self.identified.replace(identified);
+        self.panel
+            .show_identified(&self.identified.borrow(), self.session.channel().is_some());
     }
 
     /// Shows the signals found: all on the display, those in view in the
@@ -924,6 +987,7 @@ impl Window {
             PanelAction::Labels(shown) => self.perform(Act::Labels(shown)),
             PanelAction::Signal(peak_hz) => self.tune_station(peak_hz.round(), None),
             PanelAction::FindSignals(wanted) => self.perform(Act::Signals(wanted)),
+            PanelAction::Identify => self.perform(Act::Identify),
             // The band as the action finds it: the one its middle is in.
             PanelAction::Band { lo_hz, hi_hz } => self.perform(Act::BandAt((lo_hz + hi_hz) / 2.0)),
         }

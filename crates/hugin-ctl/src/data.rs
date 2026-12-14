@@ -3,7 +3,8 @@
 use anyhow::{Result, anyhow};
 use clap::Subcommand;
 use hugin_bandplan::{UtcTime, cache_dir};
-use hugin_data::{EibiCache, SwpcCache};
+use hugin_data::{EibiCache, SigidCache, SwpcCache};
+use std::io::Write;
 
 #[derive(Debug, Subcommand)]
 pub enum DataAction {
@@ -14,6 +15,18 @@ pub enum DataAction {
     /// the user.
     Update {
         /// Ask the servers even if what is at hand is recent.
+        #[arg(long)]
+        force: bool,
+    },
+    /// Fetch the catalogue of known kinds of signal from the Signal
+    /// Identification Guide (sigidwiki.com), which `hugin-ctl identify`
+    /// and the client's "identify" match against. Only ever fetched when
+    /// asked for, here or in the client: the facts of each kind (name,
+    /// frequencies, width, modulation, where its page is), a page at a
+    /// time with ten seconds between, as the wiki asks of robots. It is
+    /// kept on this machine and good for a month.
+    Signals {
+        /// Fetch it even if the one at hand is recent.
         #[arg(long)]
         force: bool,
     },
@@ -54,7 +67,37 @@ pub fn run(action: DataAction) -> Result<()> {
             };
             schedules.and(space).map_err(|reason| anyhow!(reason))?;
         }
+        DataAction::Signals { force } => {
+            let catalog = SigidCache::new(&cache_dir());
+            if !force && catalog.is_fresh() {
+                println!("{} is less than a month old", catalog.path().display());
+                return Ok(());
+            }
+            println!("fetching from {}, ten seconds a page...", catalog.source());
+            let fetched = catalog
+                .update(|so_far| {
+                    print!("\r{so_far} kinds of signal");
+                    let _ = std::io::stdout().flush();
+                })
+                .map_err(|reason| anyhow!(reason))?;
+            println!(
+                "\r{} kinds of signal, kept in {}",
+                fetched.signals.len(),
+                catalog.path().display()
+            );
+        }
         DataAction::Status => {
+            let catalog = SigidCache::new(&cache_dir());
+            println!("signal catalogue: {}", catalog.source());
+            let state = match (catalog.load(), catalog.is_fresh()) {
+                (None, _) => "not fetched: hugin-ctl data signals".to_string(),
+                (Some(known), true) => format!("{} kinds of signal", known.signals.len()),
+                (Some(known), false) => format!(
+                    "{} kinds of signal, more than a month old",
+                    known.signals.len()
+                ),
+            };
+            println!("kept in:   {} ({state})", catalog.path().display());
             println!("schedules: {}", cache.url());
             let state = match (cache.path().exists(), cache.is_fresh()) {
                 (false, _) => "not fetched",

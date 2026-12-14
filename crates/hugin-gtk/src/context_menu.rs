@@ -79,6 +79,7 @@ pub fn build(content: &MenuContent) -> gio::Menu {
         }
         channel.append_submenu(Some("Filter"), &filter);
     }
+    channel.append_item(&plain("Identify the signal", "identify"));
     channel.append_item(&item(
         content,
         "Bookmark the channel",

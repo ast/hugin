@@ -10,6 +10,7 @@ mod edit;
 mod format;
 mod found;
 mod frequency_display;
+mod identify;
 mod keys;
 mod net;
 mod param_group;

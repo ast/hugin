@@ -24,6 +24,7 @@ hugin-plugins = { path = "crates/hugin-plugins" }
 hugin-bandplan = { path = "crates/hugin-bandplan" }
 hugin-data = { path = "crates/hugin-data" }
 hugin-prop = { path = "crates/hugin-prop" }
+hugin-sigid = { path = "crates/hugin-sigid" }
 
 anyhow = "1"
 arc-swap = "1"
