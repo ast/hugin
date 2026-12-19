@@ -7,6 +7,7 @@
 
 mod annotations;
 mod band_overlay;
+mod channel_overlay;
 mod colormap;
 mod decay;
 mod edge;
@@ -17,8 +18,8 @@ mod paint;
 mod pointer_overlay;
 mod renderer;
 mod scales;
-mod signal_overlay;
 mod spectrum_request;
+mod time_overlay;
 mod view;
 mod view_action;
 
@@ -30,7 +31,6 @@ pub use view_action::ViewAction;
 
 use crate::annotation_settings::AnnotationSettings;
 use crate::display_settings::DisplaySettings;
-use crate::found::Found;
 use gtk::glib;
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
@@ -78,6 +78,7 @@ impl SpectrumView {
         if *imp.markers.borrow() != markers {
             *imp.markers.borrow_mut() = markers;
             imp.area.queue_render();
+            imp.update_channel();
         }
     }
 
@@ -96,11 +97,6 @@ impl SpectrumView {
     /// under the pointer; `None` when that is not known.
     pub fn set_estimate(&self, estimate: Option<hugin_prop::Estimate>) {
         self.imp().set_estimate(estimate);
-    }
-
-    /// Sets the signals the engine found, for marking on the display.
-    pub fn set_found(&self, found: Rc<Vec<Found>>) {
-        self.imp().set_found(found);
     }
 
     /// Sets what of the band plan is shown.
@@ -130,6 +126,12 @@ impl SpectrumView {
     /// in the middle of the plot if the pointer is elsewhere.
     pub fn open_menu(&self) {
         self.imp().open_menu();
+    }
+
+    /// Forgets the strongest levels kept for the peak-hold curve, which
+    /// are then kept anew.
+    pub fn clear_peak(&self) {
+        self.imp().clear_peak();
     }
 
     /// Gives the display the keyboard.

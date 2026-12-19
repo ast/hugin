@@ -13,15 +13,15 @@ pub const SPECTRUM_SUB: u32 = 1;
 /// Subscription id of the audio of the selected channel.
 pub const AUDIO_SUB: u32 = 2;
 
-/// Subscription id of the signals the engine finds.
-pub const SIGNALS_SUB: u32 = 3;
-
 /// What the network thread tells the user interface.
 #[derive(Debug)]
 pub enum UiEvent {
     Connected(Box<Welcome>),
     Msg(ServerMsg),
     Spectrum(MediaHeader, SpectrumFrame),
+    /// The level of the signal listened to, in dBFS: the strongest of
+    /// the last tenth of a second.
+    Level(f32),
     /// The connection is gone; the text says why.
     Disconnected(String),
 }
@@ -31,6 +31,9 @@ pub enum UiEvent {
 /// so that the network thread, which also plays the audio, never waits for
 /// the interface.
 const UI_BACKLOG: usize = 64;
+
+/// Audio packets to a level told to the interface: a tenth of a second.
+const LEVEL_EVERY: u32 = 5;
 
 /// Where the network thread sends the audio it receives.
 pub struct Playback {
@@ -65,6 +68,10 @@ pub fn spawn(
                     None => None,
                 };
                 let mut samples = Vec::new();
+                // The strongest level of the packets since the last was
+                // told, and how many they are.
+                let mut level: Option<f32> = None;
+                let mut level_packets = 0;
 
                 let (mut client, welcome) = Client::connect(&endpoint, "hugin-gtk")
                     .await
@@ -106,6 +113,20 @@ pub fn spawn(
                                     }
                                 }
                                 MediaKind::Audio => {
+                                    if header.sub == AUDIO_SUB {
+                                        if let Some(dbfs) = header.level_dbfs() {
+                                            level = Some(level.map_or(dbfs, |level| level.max(dbfs)));
+                                        }
+                                        level_packets += 1;
+                                        if level_packets >= LEVEL_EVERY {
+                                            level_packets = 0;
+                                            if let Some(dbfs) = level.take()
+                                                && to_ui.len() < UI_BACKLOG
+                                            {
+                                                let _ = to_ui.try_send(UiEvent::Level(dbfs));
+                                            }
+                                        }
+                                    }
                                     if header.sub == AUDIO_SUB
                                         && let Some((decoder, sink)) = audio.as_mut()
                                     {

@@ -144,7 +144,12 @@ impl Demodulator for Cw {
         audio.extend(self.shifted.iter().map(|z| z.re));
     }
 
+    fn level(&self) -> Option<f32> {
+        crate::mean_power(&self.filtered)
+    }
+
     fn reset(&mut self) {
+        self.filtered.clear();
         self.filter.reset();
         self.bfo.reset();
     }

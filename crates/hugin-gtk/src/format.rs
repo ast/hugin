@@ -10,10 +10,27 @@ pub fn nice_step(raw: f64) -> f64 {
         .unwrap_or(10.0 * magnitude)
 }
 
+/// A frequency in MHz with as many decimals as `resolution_hz` calls
+/// for, without its unit: for a scale that says "MHz" once.
+pub fn format_mhz(freq_hz: f64, resolution_hz: f64) -> String {
+    let decimals = (6.0 - resolution_hz.max(1.0).log10().floor()).clamp(0.0, 6.0) as usize;
+    format!("{:.*}", decimals, freq_hz / 1e6)
+}
+
 /// A frequency in MHz with as many decimals as `resolution_hz` calls for.
 pub fn format_hz(freq_hz: f64, resolution_hz: f64) -> String {
-    let decimals = (6.0 - resolution_hz.max(1.0).log10().floor()).clamp(0.0, 6.0) as usize;
-    format!("{:.*} MHz", decimals, freq_hz / 1e6)
+    format!("{} MHz", format_mhz(freq_hz, resolution_hz))
+}
+
+/// A distance in frequency, as a filter's width or an edge's offset is
+/// read: "2.7 kHz", "150 Hz", "-300 Hz".
+pub fn format_width(hz: f64) -> String {
+    if hz.abs() >= 1000.0 {
+        let khz = format!("{:.2}", hz / 1000.0);
+        format!("{} kHz", khz.trim_end_matches('0').trim_end_matches('.'))
+    } else {
+        format!("{hz:.0} Hz")
+    }
 }
 
 /// The frequency `steps` steps from `freq_hz` on the grid of multiples of
@@ -57,6 +74,16 @@ mod tests {
         assert_eq!(format_hz(7_123_456.0, 1000.0), "7.123 MHz");
         assert_eq!(format_hz(7_123_456.0, 1.0), "7.123456 MHz");
         assert_eq!(format_hz(14_000_000.0, 5e6), "14 MHz");
+        assert_eq!(format_mhz(7_123_456.0, 1000.0), "7.123");
+    }
+
+    #[test]
+    fn widths() {
+        assert_eq!(format_width(2700.0), "2.7 kHz");
+        assert_eq!(format_width(2850.0), "2.85 kHz");
+        assert_eq!(format_width(6000.0), "6 kHz");
+        assert_eq!(format_width(150.0), "150 Hz");
+        assert_eq!(format_width(-300.0), "-300 Hz");
     }
 
     #[test]

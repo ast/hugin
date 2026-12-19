@@ -33,6 +33,14 @@ pub trait Demodulator: Send {
     /// the rate named in the demodulator's `DemodInfo`, and appends audio.
     fn process(&mut self, iq: &[Complex32], audio: &mut Vec<f32>);
 
+    /// The mean power of what the channel filter let through in the last
+    /// call of `process`, where a carrier at full scale is 1: the level of
+    /// the signal listened to, before any gain control. `None` if the
+    /// demodulator does not measure it, or has processed nothing yet.
+    fn level(&self) -> Option<f32> {
+        None
+    }
+
     /// Forgets all history, as after a gap in the input.
     fn reset(&mut self);
 

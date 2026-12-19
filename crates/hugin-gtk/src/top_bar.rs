@@ -6,6 +6,9 @@ mod top_bar_action;
 pub use top_bar_action::TopBarAction;
 
 use crate::frequency_display::FrequencyDisplay;
+use crate::level_meter::LevelMeter;
+use crate::style::legend;
+use crate::theme::{GAP, GAP_WIDE, MARGIN};
 use gtk::glib;
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
@@ -15,6 +18,19 @@ use std::rc::Rc;
 
 /// Who is told what the user does in the top bar.
 type ActionHandler = Rc<dyn Fn(TopBarAction)>;
+
+/// The loudspeaker that stands for a volume position from 0 to 1.
+fn volume_icon(position: f64, muted: bool) -> &'static str {
+    if muted || position <= 0.0 {
+        "audio-volume-muted-symbolic"
+    } else if position < 0.34 {
+        "audio-volume-low-symbolic"
+    } else if position < 0.67 {
+        "audio-volume-medium-symbolic"
+    } else {
+        "audio-volume-high-symbolic"
+    }
+}
 
 mod imp {
     use super::*;
@@ -41,6 +57,11 @@ mod imp {
         pub(super) known_mode: RefCell<Option<String>>,
         pub(super) known_filter: Cell<Option<usize>>,
         pub(super) volume: gtk::Scale,
+        pub(super) mute: gtk::ToggleButton,
+        pub(super) meter: LevelMeter,
+        /// The level in figures, beside the bar.
+        pub(super) level: gtk::Label,
+        pub(super) menu: gtk::MenuButton,
         pub(super) on_action: RefCell<Option<ActionHandler>>,
         /// Controls are being set by the program, not by the user.
         pub(super) syncing: Cell<bool>,
@@ -63,6 +84,10 @@ mod imp {
                 mode_names,
                 modes: RefCell::new(Vec::new()),
                 volume: gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, 1.0, 0.01),
+                mute: gtk::ToggleButton::new(),
+                meter: LevelMeter::new(),
+                level: gtk::Label::new(Some("—")),
+                menu: gtk::MenuButton::new(),
                 on_action: RefCell::new(None),
                 syncing: Cell::new(false),
             }
@@ -80,11 +105,11 @@ mod imp {
         fn constructed(&self) {
             self.parent_constructed();
             let obj = self.obj();
-            obj.set_spacing(12);
-            obj.set_margin_start(8);
-            obj.set_margin_end(8);
-            obj.set_margin_top(6);
-            obj.set_margin_bottom(6);
+            obj.set_spacing(GAP_WIDE);
+            obj.set_margin_start(MARGIN);
+            obj.set_margin_end(MARGIN);
+            obj.set_margin_top(GAP);
+            obj.set_margin_bottom(GAP);
 
             self.panel_toggle.set_icon_name("sidebar-show-symbolic");
             self.panel_toggle.set_active(true);
@@ -108,17 +133,21 @@ mod imp {
             self.filter.set_valign(gtk::Align::Center);
             self.filter.set_visible(false);
             self.volume.set_draw_value(false);
-            self.volume.set_width_request(160);
+            self.volume.set_width_request(140);
+            self.volume.set_valign(gtk::Align::Center);
             self.volume.set_tooltip_text(Some("Volume"));
+            // The loudspeaker says how loud it is, and a click silences it.
+            self.mute.set_icon_name("audio-volume-medium-symbolic");
+            self.mute.set_valign(gtk::Align::Center);
+            self.mute.add_css_class("flat");
+            self.mute
+                .set_tooltip_text(Some("Silence the sound, or let it be heard again"));
 
             // What is heard, large and first; what the hardware is set to,
             // smaller and apart. Each has its caption, so neither can be
             // taken for the other.
             let captioned = |caption: &str, display: &FrequencyDisplay| {
-                let label = gtk::Label::new(Some(caption));
-                label.set_xalign(0.0);
-                label.add_css_class("caption");
-                label.add_css_class("dim-label");
+                let label = legend(caption);
                 let column = gtk::Box::new(gtk::Orientation::Vertical, 0);
                 column.set_valign(gtk::Align::Center);
                 column.append(&label);
@@ -128,14 +157,49 @@ mod imp {
             let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
             spacer.set_hexpand(true);
             obj.append(&self.panel_toggle);
-            obj.append(&captioned("TUNED  ·  Hz", &self.tuned));
+            obj.append(&captioned("Tuned · Hz", &self.tuned));
             // The mode belongs to the tuned channel, so it sits beside it.
             obj.append(&self.mode);
             obj.append(&self.filter);
+            // How strong what is heard is, beside what it is.
+            self.level.add_css_class("numeric");
+            self.level.set_xalign(1.0);
+            self.level.set_width_chars(4);
+            self.meter.set_valign(gtk::Align::Center);
+            let reading = gtk::Box::new(gtk::Orientation::Horizontal, GAP);
+            reading.append(&self.meter);
+            reading.append(&self.level);
+            let signal = gtk::Box::new(gtk::Orientation::Vertical, 2);
+            signal.set_valign(gtk::Align::Center);
+            signal.set_tooltip_text(Some(
+                "Level of the signal in the channel's passband, in dB below the \
+                 receiver's full scale, and the strongest it has lately been",
+            ));
+            signal.append(&legend("Signal · dBFS"));
+            signal.append(&reading);
+            obj.append(&signal);
             obj.append(&spacer);
-            obj.append(&captioned("RECEIVER CENTRE  ·  Hz", &self.center));
-            obj.append(&gtk::Label::new(Some("Volume")));
-            obj.append(&self.volume);
+            obj.append(&captioned("Receiver centre · Hz", &self.center));
+            let sound = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+            sound.append(&self.mute);
+            sound.append(&self.volume);
+            obj.append(&sound);
+            self.menu.set_icon_name("open-menu-symbolic");
+            self.menu.set_valign(gtk::Align::Center);
+            self.menu.add_css_class("flat");
+            self.menu.set_tooltip_text(Some("Menu"));
+            obj.append(&self.menu);
+
+            self.mute.connect_toggled(glib::clone!(
+                #[weak]
+                obj,
+                move |button| {
+                    let imp = obj.imp();
+                    if !imp.syncing.get() {
+                        imp.emit(TopBarAction::Mute(button.is_active()));
+                    }
+                }
+            ));
 
             self.panel_toggle.connect_toggled(glib::clone!(
                 #[weak]
@@ -298,8 +362,29 @@ impl TopBar {
             .show(hz.unwrap_or(0.0), hz.is_none(), false);
     }
 
-    pub fn show_volume(&self, position: f64) {
-        self.quietly(|imp| imp.volume.set_value(position.clamp(0.0, 1.0)));
+    /// Shows the level of the signal listened to, in dBFS, or with
+    /// `None` that there is none.
+    pub fn show_level(&self, dbfs: Option<f32>) {
+        let imp = self.imp();
+        imp.meter.set(dbfs);
+        let text = dbfs.map_or("—".to_string(), |dbfs| format!("{dbfs:.0}"));
+        if imp.level.text() != text {
+            imp.level.set_text(&text);
+        }
+    }
+
+    /// Sets what the menu at the end of the bar offers.
+    pub fn set_menu(&self, menu: &gtk::gio::Menu) {
+        self.imp().menu.set_menu_model(Some(menu));
+    }
+
+    /// Shows where the volume is set, and whether the sound is silenced.
+    pub fn show_volume(&self, position: f64, muted: bool) {
+        self.quietly(|imp| {
+            imp.volume.set_value(position.clamp(0.0, 1.0));
+            imp.mute.set_active(muted);
+            imp.mute.set_icon_name(volume_icon(position, muted));
+        });
     }
 
     pub fn show_panel_revealed(&self, revealed: bool) {
@@ -310,5 +395,19 @@ impl TopBar {
 impl Default for TopBar {
     fn default() -> Self {
         TopBar::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_loudspeaker_follows_the_volume() {
+        assert_eq!(volume_icon(0.5, false), "audio-volume-medium-symbolic");
+        assert_eq!(volume_icon(0.1, false), "audio-volume-low-symbolic");
+        assert_eq!(volume_icon(0.9, false), "audio-volume-high-symbolic");
+        assert_eq!(volume_icon(0.9, true), "audio-volume-muted-symbolic");
+        assert_eq!(volume_icon(0.0, false), "audio-volume-muted-symbolic");
     }
 }

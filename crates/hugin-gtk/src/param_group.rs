@@ -5,6 +5,7 @@
 //! interface needs no knowledge of what the settings are, so a new receiver
 //! backend or plugin gets its panel for free.
 
+use crate::theme::{CONTROL_WIDTH, GAP};
 use gtk::prelude::*;
 use hugin_types::{ParamDesc, ParamKind, ParamValue};
 use std::cell::{Cell, RefCell};
@@ -28,13 +29,29 @@ pub struct ParamGroup {
 
 /// A row with the name of a setting on the left and its control on the right.
 pub fn row(label: &str, control: &impl IsA<gtk::Widget>) -> gtk::Box {
+    row_with_unit(label, None, control)
+}
+
+/// A row with the name of a setting on the left, then what its value is
+/// in, small, and its control on the right. The controls of all rows are
+/// equally wide, so they stand in a column; a switch keeps its size and
+/// stands at the column's right edge.
+pub fn row_with_unit(label: &str, unit: Option<&str>, control: &impl IsA<gtk::Widget>) -> gtk::Box {
     let name = gtk::Label::new(Some(label));
     name.set_xalign(0.0);
-    name.set_hexpand(true);
     name.set_ellipsize(gtk::pango::EllipsizeMode::End);
     control.set_valign(gtk::Align::Center);
-    let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    control.set_halign(gtk::Align::End);
+    if !control.is::<gtk::Switch>() {
+        control.set_width_request(CONTROL_WIDTH);
+    }
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, GAP);
     row.append(&name);
+    let unit = gtk::Label::new(unit);
+    unit.set_xalign(0.0);
+    unit.set_hexpand(true);
+    unit.add_css_class("unit");
+    row.append(&unit);
     row.append(control);
     row
 }
@@ -51,7 +68,7 @@ fn decimals(step: f64) -> u32 {
 impl ParamGroup {
     pub fn new() -> Rc<ParamGroup> {
         Rc::new(ParamGroup {
-            container: gtk::Box::new(gtk::Orientation::Vertical, 6),
+            container: gtk::Box::new(gtk::Orientation::Vertical, GAP),
             built_for: RefCell::new(Vec::new()),
             setters: RefCell::new(Vec::new()),
             on_change: RefCell::new(None),
@@ -88,11 +105,8 @@ impl ParamGroup {
         for desc in descs {
             let (control, setter) = self.control(desc);
             control.set_sensitive(!desc.flags.read_only);
-            let label = match &desc.unit {
-                Some(unit) => format!("{} ({unit})", desc.label),
-                None => desc.label.clone(),
-            };
-            self.container.append(&row(&label, &control));
+            self.container
+                .append(&row_with_unit(&desc.label, desc.unit.as_deref(), &control));
             setters.push(setter);
         }
         if descs.is_empty() {

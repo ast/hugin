@@ -97,24 +97,58 @@ the CPU per frame. Keep it so.
 - What changes with every spectrum row is OpenGL, in `spectrum_view/
   renderer.rs` and `renderer/`: a `History` (the rows, as a ring of texture
   rows) and one type per pass, each with its shader: `Waterfall`, `Trace`,
-  `Markers`. A pass finds its shader's settings once, when it is linked
+  `Markers` (drawn in two parts: the passbands under the trace, the
+  lines over it). A pass finds its shader's settings once, when it is linked
   (`Uniform` fields, `Common`): no names are looked up while drawing. Per
   row the CPU uploads that row and works out the trace's decay; per frame
   it sets a few uniforms.
 - What lies over it is GTK render nodes (colour rectangles and glyphs from
   GTK's atlas, no Cairo), one widget per layer, each with a model that is
   compared before anything is recorded again (`spectrum_view/paint.rs` has
-  what they share): `ScaleOverlay` (grid and scales), `BandOverlay` (band
-  strip and station names, laid out by the pure `annotations.rs`),
-  `SignalOverlay` (marks at the signals found, once a second) and
-  `PointerOverlay` (the line, read-out and station box at the pointer).
-  Moving the pointer re-records only the last.
+  what they share): `ScaleOverlay` (grid and scales; the units stand once, in
+  the corner), `TimeOverlay` (how long ago, down the waterfall),
+  `BandOverlay` (band strip and station names, laid out by the pure
+  `annotations.rs`), `ChannelOverlay` (the tuned frequency on a flag at
+  the channel's line, and the edge being dragged with the filter's width)
+  and `PointerOverlay` (the line, read-out and station box at the
+  pointer). Moving the pointer re-records only the last; the level it
+  reads is read anew four times a second, not with every row.
+- Lines drawn by the shaders are as wide as the layers' at any scale
+  factor (`Frame::scale`).
 - A new element is a new pass or a new layer of its own, not an addition
   to an existing one. Something that changes per row belongs in a pass;
   something that changes when the user does something, in a layer.
 
 Measured on the simulator: 143 GL frames in eight seconds, during which
 the scale layer was recorded three times and the band layer twice.
+
+## Look
+
+- Every colour has a name in `theme.rs` (`Rgb` constants: `TRACE`,
+  `SELECTED`, `ACCENT`, `GOOD`, `CAUTION`, `WARNING`, the band plan's
+  kinds), and so have the distances (`GAP`, `GAP_WIDE`, `MARGIN`,
+  `CONTROL_WIDTH`). Shaders get colours as uniforms set when they are
+  linked, layers as `gdk::RGBA`, and `style.rs` as `@hugin_*` names
+  defined at the top of the style sheet. No colour literal elsewhere.
+- A row of the panel is `param_group::row` / `row_with_unit`: the name,
+  the unit small after it, and a control `CONTROL_WIDTH` wide, so the
+  controls stand in a column. What a value or a group is, small above
+  it, is `style::legend` (written as a word; the style capitalises).
+- The panel's width and which sections are open are `PanelSettings`,
+  saved with the rest; the panel and the display share a `gtk::Paned`.
+- The status line (`Status::message`, `cautions`) has a severity: a
+  fault is red with an icon, what is merely not as wanted stands at the
+  right in amber. When the display has nothing to show (connecting, no
+  receiver, a fault), `Notice` says so over it (`Status::notice`).
+- The waterfall's colours are a `Palette` (`palette.rs`, stops written
+  here; `DisplaySettings.palette`, action `palette`). Peak hold is a
+  second curve in the `Trace` pass (`peak-hold`, `peak-clear`); it
+  starts afresh when the view changes, as its bins are then others.
+- The windows beside the main one are actions too: `shortcuts` (made
+  from the bindings in use, `shortcuts.rs`) and `about`; asked for
+  again they close. The program's menu is `main_menu.rs`. The icon and
+  the desktop file are in `crates/hugin-gtk/data/` (the PNG is the SVG
+  through `rsvg-convert -w 256 -h 256`).
 
 ## Tuning, the receiver and the view
 
@@ -164,56 +198,6 @@ the client looks at the clock every ten seconds. The NCDXF beacon
 frequencies show the beacon whose turn it is (`ncdxf::on_air`, worked out
 from the clock alone). Time is always passed in, never read inside the
 crate's queries, so everything is testable at a fixed moment.
-
-## Identifying a signal
-
-`hugin-sigid` has a `Catalog` of `KnownSignal`s, the kinds of signal the
-Signal Identification Guide (sigidwiki.com) lists, and matches a signal
-against it by where it is and how wide (`Catalog::identify` gives
-`Candidate`s with a score for ranking and the reason in words). A
-frequency the kind is listed at counts for more than lying somewhere in a
-wide range; a width far from the listed ones rules a kind out.
-
-The wiki states no licence for its contents. So:
-
-- Nothing of the catalogue comes with the program, and never may.
-- Only facts are taken (name, frequencies, widths, mode, modulation,
-  location, the page's address): no descriptions, pictures or recordings.
-  A candidate links to its page for those.
-- It is fetched only when the user asks: `hugin-ctl data signals`, or the
-  first `identify` in the client. Never in the background, and not by
-  `data update`. `SigidCache` asks in pages of 500 with ten seconds
-  between, as the wiki's robots.txt asks; the whole catalogue is two
-  requests, kept in `~/.cache/hugin/sigidwiki/` for a month.
-
-`hugin-ctl identify HZ [--width HZ]` lists candidates. In the client, the
-action `identify` (key `i`, the "Identify" section, the context menu)
-takes the signal the engine found within the channel's passband
-(`identify::Subject::of_channel`), or just the tuned frequency if none
-was found, and lists what it may be; a row opens the wiki page.
-
-## Finding signals
-
-The engine finds signals; the client says what is known of them.
-
-- `hugin_dsp::spectrum::Detector` sums full-resolution rows of power,
-  takes the noise floor from the quietest fifth of the cells in each
-  stretch of about 50 kHz, and reports the runs of cells that stand out of
-  it (`Detection`: edges, strongest frequency to the bin, level, SNR in
-  one bin's bandwidth). It says that something is there, not what.
-- A client asks with `StreamSpec::Signals { threshold_db, every_ms }` and
-  gets a `ServerMsg::Signals` per interval (`SignalsSub`, fed from the
-  connection's rows like a spectrum subscription). Each report stands
-  alone; tracking over time is the client's.
-- `hugin-ctl signals` prints them with what the band plan names there.
-- In `hugin-gtk`, `found::classify` marks each as known (a station of the
-  plan on the air there), seen before, or new, from the plan and the
-  `SeenLog` (`~/.local/share/hugin/seen.toml`, written by the client, in
-  500 Hz cells). `SignalOverlay` marks them under the plot, brightest when
-  new; the "Signals" section lists those in view. Actions: `signals`,
-  `signal-step`, `unknown-step`.
-- The GUI test scripts use a data directory of their own, so the log of a
-  test run is not the user's.
 
 ## Location and conditions
 
@@ -310,13 +294,9 @@ not depend on it. It fetches two things:
   import-sdrpp FILE` looks things up in the band plan without an engine;
   `hugin-ctl data update | status` fetches the broadcast schedules and
   the space weather; `hugin-ctl location` and `hugin-ctl conditions` show
-  and set the receiver's place and what follows from it; `hugin-ctl
-  signals` lists the signals the engine finds.
-- `hugin-data` — fetches and caches data from elsewhere (EiBi schedules,
-  NOAA space weather, and on request the sigidwiki catalogue) with
-  `ureq`. Blocking; callers use a thread.
-- `hugin-sigid` — a catalogue of known kinds of signal and the matching
-  of a found signal against it. Pure; serde for the cached catalogue.
+  and set the receiver's place and what follows from it.
+- `hugin-data` — fetches and caches data from elsewhere (EiBi schedules
+  and NOAA space weather) with `ureq`. Blocking; callers use a thread.
 - `hugin-prop` — conditions at the receiver from place, time and space
   weather: `Sun`, `SpaceWeather`, `Estimate`, `Report`. Pure arithmetic.
 - `hugin-bandplan` — what is known about frequencies: `Band`s with
@@ -347,6 +327,12 @@ More crates are added per milestone (further hardware backends, decoders).
 - A channel is a mixer + decimator (`Ddc`) to the rate its demodulator asks
   for (12 or 24 kS/s), the demodulator, AGC, and an interpolator to 48 kHz
   audio in 20 ms packets. Audio is encoded per client (PCM or Opus).
+- The level of the signal a channel listens to is measured by its
+  demodulator after the channel filter (`Demodulator::level`, mean power,
+  1 for a full-scale carrier) and rides in the header of every audio
+  frame (`MediaHeader::level`, 0.75 dB steps). The client shows it as
+  dBFS (`LevelMeter`), never as S-units: nothing is calibrated.
+  `hugin-ctl listen` prints it.
 - Statistics are relaxed atomic counters, written by the thread they are
   about and read by the controller when a client asks (`ClientMsg::Stats`).
   Nothing waits on them, and the device thread's path gains nothing.

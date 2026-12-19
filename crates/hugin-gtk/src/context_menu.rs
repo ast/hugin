@@ -3,6 +3,7 @@
 //! no doings of its own.
 
 use crate::format::format_hz;
+use crate::palette::Palette;
 use gtk::gio;
 use gtk::glib;
 use gtk::glib::prelude::*;
@@ -79,7 +80,6 @@ pub fn build(content: &MenuContent) -> gio::Menu {
         }
         channel.append_submenu(Some("Filter"), &filter);
     }
-    channel.append_item(&plain("Identify the signal", "identify"));
     channel.append_item(&item(
         content,
         "Bookmark the channel",
@@ -103,9 +103,19 @@ pub fn build(content: &MenuContent) -> gio::Menu {
         decays.append_item(&item(content, label, "decay", Some(decay.to_variant())));
     }
     display.append_submenu(Some("Trace decay"), &decays);
+    display.append_item(&plain("Peak hold", "peak-hold"));
+    let palettes = gio::Menu::new();
+    for palette in Palette::ALL {
+        palettes.append_item(&item(
+            content,
+            palette.label(),
+            "palette",
+            Some(palette.name().to_variant()),
+        ));
+    }
+    display.append_submenu(Some("Waterfall colours"), &palettes);
     display.append_item(&plain("Band strip", "bands"));
     display.append_item(&plain("Station names", "labels"));
-    display.append_item(&plain("Signals found", "signals"));
     display.append_item(&plain("Settings panel", "panel"));
     menu.append_section(None, &display);
 

@@ -8,10 +8,10 @@ use crate::args::{Args, Codec};
 use crate::context_menu::{self, MenuContent};
 use crate::display_settings::DisplaySettings;
 use crate::format::volume_gain;
-use crate::found::{self, Found};
-use crate::identify::{Identified, Subject};
 use crate::keys::{self, Binding, Scope};
+use crate::main_menu;
 use crate::net::{self, Playback, SPECTRUM_SUB, UiEvent};
+use crate::notice::{Notice, NoticeText};
 use crate::session::Session;
 use crate::settings::Settings;
 use crate::side_panel::{PanelAction, SidePanel};
@@ -20,12 +20,11 @@ use crate::status_bar::StatusBar;
 use crate::top_bar::{TopBar, TopBarAction};
 use gtk::prelude::*;
 use gtk::{gdk, glib};
-use hugin_bandplan::{Plan, SEEN_FILE, SeenLog, UtcTime};
+use hugin_bandplan::{Plan, UtcTime};
 use hugin_client::AudioOutput;
-use hugin_data::{EibiCache, Fetched, SigidCache, SwpcCache};
+use hugin_data::{EibiCache, Fetched, SwpcCache};
 use hugin_prop::{Report, SpaceWeather};
-use hugin_proto::{AudioCodec, ChannelStatus, Endpoint, ServerMsg, WindowKind};
-use hugin_sigid::Catalog;
+use hugin_proto::{AudioCodec, ChannelStatus, Endpoint, WindowKind};
 use hugin_types::Location;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::path::PathBuf;
@@ -50,7 +49,6 @@ const WEATHER_RETRY_S: i64 = 600;
 enum FetchOutcome {
     Schedules(Result<Fetched, String>),
     Weather(Result<SpaceWeather, String>),
-    Catalog(Result<Catalog, String>),
 }
 
 pub struct Window {
@@ -59,6 +57,12 @@ pub struct Window {
     actions: OnceCell<Actions>,
     /// Which keys do what.
     bindings: Vec<Binding>,
+    /// What is said over the display when it has nothing to show.
+    notice: Notice,
+    /// The windows beside the main one, while they are up: the keys,
+    /// and what the program is.
+    shortcuts: glib::WeakRef<gtk::Window>,
+    about: glib::WeakRef<gtk::Window>,
     /// The menu on the display, while it is up.
     menu: RefCell<Option<gtk::PopoverMenu>>,
     /// Volume control position, 0 to 1, and whether sound is off for now.
@@ -74,10 +78,6 @@ pub struct Window {
     settings_path: PathBuf,
     /// What is known about frequencies: bands, stations, bookmarks.
     plan: RefCell<Rc<Plan>>,
-    /// The signals the engine found last, with what is known of each.
-    found: RefCell<Rc<Vec<Found>>>,
-    /// Where signals have been seen before.
-    seen: RefCell<SeenLog>,
     /// Where a fetch in the background reports how it went.
     fetched: async_channel::Sender<FetchOutcome>,
     /// A fetch of the schedules is under way.
@@ -94,10 +94,6 @@ pub struct Window {
     weather_problem: RefCell<String>,
     /// The space weather and when it was fetched, if it has been.
     weather: Cell<Option<(SpaceWeather, UtcTime)>>,
-    /// The kinds of signal that are known, once that has been fetched.
-    catalog: RefCell<Option<Rc<Catalog>>>,
-    /// Where the identification last asked for stands.
-    identified: RefCell<Identified>,
     /// The place and the minute the conditions were last shown for.
     conditions_for: Cell<(Option<Location>, i64)>,
     /// The ten seconds the band plan was last shown for: the beacons
@@ -150,15 +146,13 @@ impl Window {
         }
 
         let (fetched, fetches) = async_channel::unbounded();
-        let (seen, problem) =
-            SeenLog::load(&hugin_bandplan::data_dir().join(SEEN_FILE), UtcTime::now());
-        if let Some(problem) = problem {
-            eprintln!("hugin-gtk: the log of signals seen is not used: {problem}");
-        }
         let window = Rc::new(Window {
             app: app.clone(),
             actions: OnceCell::new(),
             bindings,
+            notice: Notice::new(),
+            shortcuts: glib::WeakRef::new(),
+            about: glib::WeakRef::new(),
             menu: RefCell::new(None),
             volume: Cell::new(args.volume.clamp(0.0, 1.0)),
             muted: Cell::new(false),
@@ -170,8 +164,6 @@ impl Window {
             settings: Cell::new(settings),
             settings_path,
             plan: RefCell::new(Rc::default()),
-            found: RefCell::new(Rc::default()),
-            seen: RefCell::new(seen),
             fetched,
             fetching: Cell::new(false),
             fetching_weather: Cell::new(false),
@@ -180,12 +172,6 @@ impl Window {
             schedules_problem: RefCell::new(String::new()),
             weather_problem: RefCell::new(String::new()),
             weather: Cell::new(SwpcCache::new(&hugin_bandplan::cache_dir()).load()),
-            catalog: RefCell::new(
-                SigidCache::new(&hugin_bandplan::cache_dir())
-                    .load()
-                    .map(Rc::new),
-            ),
-            identified: RefCell::new(Identified::Idle),
             conditions_for: Cell::new((None, 0)),
             plan_shown_at: Cell::new(0),
             rows_seen: Cell::new(0),
@@ -209,8 +195,9 @@ impl Window {
         window.view.set_annotations(settings.annotations);
         window.load_plan();
         window.panel.set_revealed(settings.panel_revealed);
+        window.panel.set_layout(settings.panel);
         window.top_bar.show_panel_revealed(settings.panel_revealed);
-        window.top_bar.show_volume(window.volume.get());
+        window.top_bar.show_volume(window.volume.get(), false);
 
         // From here on whatever can be done is an action, carried out by
         // `perform`: for menus, keys, scripts and the controls alike.
@@ -242,14 +229,46 @@ impl Window {
             move |action| window.on_panel(action)
         ));
 
-        let body = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        // The panel beside the display, as wide as the user has drawn
+        // the line between them; the display takes what a wider or
+        // narrower window gives or takes.
+        let body = gtk::Paned::new(gtk::Orientation::Horizontal);
         body.set_vexpand(true);
-        body.append(&window.panel);
-        body.append(&gtk::Separator::new(gtk::Orientation::Vertical));
-        body.append(&window.view);
+        body.set_start_child(Some(&window.panel));
+        // Over the display, what there is to say when it shows nothing.
+        let display = gtk::Overlay::new();
+        display.set_child(Some(&window.view));
+        display.add_overlay(window.notice.widget());
+        window.notice.show(Some(&NoticeText {
+            title: "Connecting to the engine…".to_string(),
+            detail: String::new(),
+        }));
+        window.top_bar.set_menu(&main_menu::build());
+        body.set_end_child(Some(&display));
+        body.set_resize_start_child(false);
+        body.set_shrink_start_child(false);
+        body.set_resize_end_child(true);
+        body.set_shrink_end_child(true);
+        body.set_position(settings.panel.width);
+        body.connect_position_notify(glib::clone!(
+            #[weak]
+            window,
+            move |body| {
+                if window.panel.is_visible() {
+                    let mut settings = window.settings.get();
+                    settings.panel.width = body.position();
+                    window.keep(Settings {
+                        panel: settings.panel.normalized(),
+                        ..settings
+                    });
+                }
+            }
+        ));
         let layout = gtk::Box::new(gtk::Orientation::Vertical, 0);
         layout.append(&window.top_bar);
+        layout.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
         layout.append(&body);
+        layout.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
         layout.append(&window.status_bar);
 
         let toplevel = gtk::ApplicationWindow::builder()
@@ -294,8 +313,6 @@ impl Window {
             window.fetch_weather(false);
         }
         window.show_conditions();
-        window.session.find_signals(settings.signals);
-        window.show_signals();
 
         window.save_periodically();
         window.watch_audio();
@@ -314,12 +331,6 @@ impl Window {
                 self.top_bar.set_modes(&self.session.demods());
                 self.refresh();
             }
-            // A report of signals changes nothing else, and comes every
-            // second: only what shows the signals is brought up to date.
-            UiEvent::Msg(msg @ ServerMsg::Signals { .. }) => {
-                self.session.handle(msg);
-                self.on_signals();
-            }
             UiEvent::Msg(msg) => {
                 let about_spectrum = self.session.handle(msg);
                 self.refresh();
@@ -334,7 +345,9 @@ impl Window {
                     self.fit_on_first_use();
                 }
             }
+            UiEvent::Level(dbfs) => self.top_bar.show_level(Some(dbfs)),
             UiEvent::Disconnected(reason) => {
+                self.top_bar.show_level(None);
                 self.session
                     .set_fault(format!("Not connected to the engine: {reason}"));
                 self.refresh();
@@ -361,6 +374,13 @@ impl Window {
             None => self
                 .top_bar
                 .show_tuned(band.map_or(0.0, |(center, _)| center), true, false),
+        }
+        // A channel that receives nothing has no level to show.
+        if !channel
+            .as_ref()
+            .is_some_and(|channel| channel.status == ChannelStatus::Active)
+        {
+            self.top_bar.show_level(None);
         }
         self.top_bar.show_center(band.map(|(center, _)| center));
 
@@ -394,8 +414,6 @@ impl Window {
         self.view.set_band(band);
 
         self.show_plan();
-        self.panel
-            .show_identified(&self.identified.borrow(), channel.is_some());
         // The engine may just have been told where it is.
         if self.place() != self.conditions_for.get().0 {
             self.show_conditions();
@@ -611,14 +629,6 @@ impl Window {
                     }
                 }
             }
-            FetchOutcome::Catalog(outcome) => match outcome {
-                Ok(catalog) => {
-                    self.catalog.replace(Some(Rc::new(catalog)));
-                    // What was asked while there was none is answered now.
-                    self.identify();
-                }
-                Err(reason) => self.set_identified(Identified::Failed(reason)),
-            },
             FetchOutcome::Weather(outcome) => {
                 self.fetching_weather.set(false);
                 self.weather_problem
@@ -638,6 +648,7 @@ impl Window {
             status.band = self.plan.borrow().describe(hz).replace(" · ", ", ");
         }
         self.status_bar.show(&status);
+        self.notice.show(status.notice().as_ref());
     }
 
     /// Uses new settings for what of the band plan is shown.
@@ -647,83 +658,6 @@ impl Window {
         settings.annotations = settings.annotations.normalized();
         self.view.set_annotations(settings.annotations);
         self.keep(settings);
-    }
-
-    /// Takes in what the engine found: says what is known of each
-    /// signal, notes them as seen, and shows them.
-    fn on_signals(&self) {
-        let now = UtcTime::now();
-        let signals = self.session.signals();
-        let found = found::classify(&signals, &self.plan.borrow(), &self.seen.borrow(), now);
-        {
-            let mut seen = self.seen.borrow_mut();
-            for signal in &signals {
-                seen.note(signal.peak_hz, now);
-            }
-        }
-        self.found.replace(Rc::new(found));
-        self.show_signals();
-    }
-
-    /// Says what the signal the channel is on may be, by the catalogue
-    /// of known kinds of signal. Without a catalogue it is fetched first:
-    /// asking for an identification is asking for that, and it happens at
-    /// no other time.
-    pub(super) fn identify(&self) {
-        let Some(channel) = self.session.channel() else {
-            return;
-        };
-        let catalog = self.catalog.borrow().clone();
-        let Some(catalog) = catalog else {
-            if self.args.offline {
-                self.set_identified(Identified::Failed(
-                    "Started with --offline: nothing is fetched. `hugin-ctl data signals` \
-                     fetches the catalogue."
-                        .to_string(),
-                ));
-            } else if *self.identified.borrow() != Identified::Fetching {
-                self.set_identified(Identified::Fetching);
-                let cache = SigidCache::new(&hugin_bandplan::cache_dir());
-                let report = self.fetched.clone();
-                std::thread::spawn(move || {
-                    let _ = report.send_blocking(FetchOutcome::Catalog(cache.update(|_| {})));
-                });
-            }
-            return;
-        };
-        let passband = (
-            channel.freq_hz + channel.passband.0 as f64,
-            channel.freq_hz + channel.passband.1 as f64,
-        );
-        let subject = Subject::of_channel(channel.freq_hz, passband, &self.found.borrow());
-        self.set_identified(Identified::by(&catalog, subject));
-    }
-
-    fn set_identified(&self, identified: Identified) {
-        self.identified.replace(identified);
-        self.panel
-            .show_identified(&self.identified.borrow(), self.session.channel().is_some());
-    }
-
-    /// Shows the signals found: all on the display, those in view in the
-    /// panel.
-    fn show_signals(&self) {
-        let watching = self.settings.get().signals;
-        let found = if watching {
-            self.found.borrow().clone()
-        } else {
-            Rc::default()
-        };
-        let in_view: Vec<Found> = match self.view.shown_hz() {
-            Some((lo, hi)) => found
-                .iter()
-                .filter(|found| found.hi_hz >= lo && found.lo_hz <= hi)
-                .cloned()
-                .collect(),
-            None => Vec::new(),
-        };
-        self.panel.show_signals(&in_view, watching);
-        self.view.set_found(found);
     }
 
     /// Tunes the channel to a frequency, wherever it is, and makes sure
@@ -780,13 +714,14 @@ impl Window {
                 .map(|preset| preset.label.clone())
                 .unwrap_or_default(),
             decay: self.view.display().decay_db_per_s as f64,
+            palette: self.view.display().palette.name().to_string(),
+            peak_hold: self.view.display().peak_hold,
             window: window.to_string(),
             panel: self.settings.get().panel_revealed,
             streaming: self.session.streaming(),
             muted: self.muted.get(),
             bands: self.settings.get().annotations.bands,
             labels: self.settings.get().annotations.labels,
-            signals: self.settings.get().signals,
             has_channel: self.session.channel().is_some(),
             has_device: self.session.band().is_some(),
         });
@@ -917,6 +852,7 @@ impl Window {
                 None => return,
             },
             TopBarAction::Volume(position) => Act::Volume(position),
+            TopBarAction::Mute(muted) => Act::Mute(muted),
             TopBarAction::PanelRevealed(revealed) => Act::Panel(revealed),
         });
     }
@@ -924,6 +860,7 @@ impl Window {
     fn on_view(&self, action: ViewAction) {
         match action {
             ViewAction::Tune(hz) => self.perform(Act::Tune(hz)),
+            ViewAction::Band(hz) => self.perform(Act::BandAt(hz)),
             ViewAction::Station { freq_hz, mode } => self.tune_station(freq_hz, mode.as_deref()),
             ViewAction::TuneSteps { steps, step_hz } => {
                 self.perform(Act::TuneStep(steps * step_hz as i32))
@@ -937,9 +874,8 @@ impl Window {
             ViewAction::Menu { x, y, freq_hz } => self.show_menu(x, y, freq_hz),
             ViewAction::ViewChanged => {
                 self.subscribe_spectrum();
-                // Other stations and signals are in view now.
+                // Other stations are in view now.
                 self.show_plan();
-                self.show_signals();
             }
             ViewAction::Display(display) => {
                 self.panel.show_display(display);
@@ -961,6 +897,13 @@ impl Window {
             PanelAction::ChannelParam(id, value) => {
                 self.session.set_channel_param(id, value);
                 self.refresh();
+            }
+            PanelAction::Sections(open) => {
+                let settings = self.settings.get();
+                self.keep(Settings {
+                    panel: settings.panel.with_open(open),
+                    ..settings
+                });
             }
             PanelAction::DeviceParam(id, value) => self.session.set_device_param(id, value),
             PanelAction::Preset(index) => {
@@ -984,9 +927,6 @@ impl Window {
             PanelAction::Bookmark => self.perform(Act::BookmarkAdd(String::new())),
             PanelAction::Bands(shown) => self.perform(Act::Bands(shown)),
             PanelAction::Labels(shown) => self.perform(Act::Labels(shown)),
-            PanelAction::Signal(peak_hz) => self.tune_station(peak_hz.round(), None),
-            PanelAction::FindSignals(wanted) => self.perform(Act::Signals(wanted)),
-            PanelAction::Identify => self.perform(Act::Identify),
             // The band as the action finds it: the one its middle is in.
             PanelAction::Band { lo_hz, hi_hz } => self.perform(Act::BandAt((lo_hz + hi_hz) / 2.0)),
         }
@@ -1034,10 +974,6 @@ impl Window {
     /// Writes the settings if they have changed since they were last
     /// written.
     fn save_now(&self) {
-        // The log of signals seen only writes when it has something new.
-        if let Err(reason) = self.seen.borrow_mut().save() {
-            eprintln!("hugin-gtk: cannot save the log of signals seen: {reason}");
-        }
         if !self.save_pending.replace(false) {
             return;
         }

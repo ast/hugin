@@ -154,7 +154,12 @@ impl Demodulator for Ssb {
         audio.extend(self.filtered.iter().map(|z| z.re));
     }
 
+    fn level(&self) -> Option<f32> {
+        crate::mean_power(&self.filtered)
+    }
+
     fn reset(&mut self) {
+        self.filtered.clear();
         self.filter.reset();
     }
 
@@ -183,6 +188,21 @@ mod tests {
         let audio = demodulate(Ssb::upper(), &[(700.0, 0.2), (1900.0, 0.1)]);
         assert!((level_db(&audio, RATE as f64, 700.0) - 20.0 * 0.2f64.log10()).abs() < 0.1);
         assert!((level_db(&audio, RATE as f64, 1900.0) - 20.0 * 0.1f64.log10()).abs() < 0.1);
+    }
+
+    #[test]
+    fn the_level_is_that_of_what_the_filter_lets_through() {
+        let mut ssb = Ssb::upper();
+        assert_eq!(ssb.level(), None);
+        // A tone in the passband and a stronger one in the other sideband.
+        let iq = tones(&[(700.0, 0.2), (-1900.0, 0.5)], RATE as f64, 48_000);
+        let mut audio = Vec::new();
+        ssb.process(&iq, &mut audio);
+        let dbfs = 10.0 * ssb.level().unwrap().log10();
+        // The tone's own power, but for the filter filling at the start.
+        assert!((dbfs - 20.0 * 0.2f32.log10()).abs() < 0.3, "{dbfs}");
+        ssb.reset();
+        assert_eq!(ssb.level(), None);
     }
 
     #[test]

@@ -914,7 +914,6 @@ dependencies = [
  "hugin-data",
  "hugin-prop",
  "hugin-proto",
- "hugin-sigid",
  "hugin-types",
  "serde_json",
  "tokio",
@@ -926,7 +925,6 @@ version = "0.1.0"
 dependencies = [
  "hugin-bandplan",
  "hugin-prop",
- "hugin-sigid",
  "serde_json",
  "tempfile",
  "ureq",
@@ -977,7 +975,6 @@ dependencies = [
 name = "hugin-dsp"
 version = "0.1.0"
 dependencies = [
- "fastrand",
  "hugin-testsig",
  "num-complex",
  "rustfft",
@@ -1025,7 +1022,6 @@ dependencies = [
  "hugin-data",
  "hugin-prop",
  "hugin-proto",
- "hugin-sigid",
  "hugin-types",
  "libloading",
  "serde",
@@ -1090,14 +1086,6 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tokio-util",
-]
-
-[[package]]
-name = "hugin-sigid"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
 ]
 
 [[package]]

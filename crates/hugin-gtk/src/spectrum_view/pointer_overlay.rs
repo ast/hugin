@@ -1,15 +1,16 @@
 //! What follows the pointer over the display: a line at its frequency,
-//! the frequency and band in words, and what is known of the station
+//! the frequency, the level there and the band in words, and what is known of the station
 //! whose name it is on. One of the layers described in `paint`, and the
 //! only one recorded again when the pointer moves.
 
 use super::annotations::Placed;
-use super::band_overlay::{draw_label, kind_color};
-use super::paint::{TextCache, beside, fill};
+use super::band_overlay::draw_label;
+use super::paint::{TextCache, beside, fill, fill_rounded};
 use crate::format::format_hz;
+use crate::theme::{self, ACCENT, INK, OVERLAY_BG};
 use gtk::glib;
+use gtk::prelude::*;
 use gtk::subclass::prelude::*;
-use gtk::{gdk, prelude::*};
 use std::cell::RefCell;
 
 /// Everything the layer shows. Two equal models look the same.
@@ -19,6 +20,9 @@ pub struct Pointer {
     pub at: Option<(f64, f64)>,
     /// The frequency under it, as it is to be read.
     pub frequency: String,
+    /// The level there in the newest row, as it is to be read; empty if
+    /// there is none.
+    pub level: String,
     /// The band under it, in words; empty for none.
     pub band: String,
     /// The station name it is on.
@@ -26,6 +30,14 @@ pub struct Pointer {
     /// Where the strip of bands begins: where a name's line ends.
     pub strip_top: f64,
 }
+
+/// How round the corners of what text stands on are.
+const RADIUS: f32 = 4.0;
+
+/// Where the read-out beside the pointer's line begins, below the
+/// numbers of the frequency scale, and the room about its text.
+const NOTE_TOP: f64 = 18.0;
+const NOTE_PAD: f64 = 6.0;
 
 mod imp {
     use super::*;
@@ -76,21 +88,19 @@ mod imp {
             } else {
                 below
             };
-            fill(
+            fill_rounded(
                 snapshot,
-                box_x - 1.0,
-                box_y - 1.0,
-                box_width + 2.0,
-                box_height + 2.0,
-                &kind_color(station.kind, 0.9),
+                (box_x - 1.0, box_y - 1.0),
+                (box_width + 2.0, box_height + 2.0),
+                RADIUS + 1.0,
+                &theme::kind(station.kind).alpha(0.9),
             );
-            fill(
+            fill_rounded(
                 snapshot,
-                box_x,
-                box_y,
-                box_width,
-                box_height,
-                &gdk::RGBA::new(0.07, 0.08, 0.10, 0.96),
+                (box_x, box_y),
+                (box_width, box_height),
+                RADIUS,
+                &OVERLAY_BG.alpha(0.96),
             );
             for (index, line) in lines.iter().enumerate() {
                 let alpha = if index == 0 { 1.0 } else { 0.72 };
@@ -99,7 +109,7 @@ mod imp {
                     snapshot,
                     (box_x + 8.0, box_y + 6.0 + index as f64 * line_height),
                     line,
-                    &gdk::RGBA::new(1.0, 1.0, 1.0, alpha),
+                    &INK.alpha(alpha),
                 );
             }
         }
@@ -112,27 +122,48 @@ mod imp {
             let widget = self.obj();
             let (width, height) = (widget.width() as f64, widget.height() as f64);
 
-            fill(
-                snapshot,
-                x,
-                0.0,
-                1.0,
-                height,
-                &gdk::RGBA::new(1.0, 0.85, 0.3, 0.6),
-            );
-            // The frequency, and under it the band, beside the line.
-            for (text, top, alpha) in [(&model.frequency, 16.0, 1.0), (&model.band, 31.0, 0.85)] {
-                if text.is_empty() {
-                    continue;
-                }
-                let (text_width, _) = self.text.size(&*widget, text);
-                self.text.draw(
-                    &*widget,
+            fill(snapshot, x, 0.0, 1.0, height, &ACCENT.alpha(0.6));
+            // Beside the line: the frequency, and under it the level and
+            // the band, on a ground of their own so that they can be read
+            // over whatever is there.
+            let lines: Vec<(&str, f32)> = [
+                (model.frequency.as_str(), 1.0),
+                (model.level.as_str(), 0.85),
+                (model.band.as_str(), 0.85),
+            ]
+            .into_iter()
+            .filter(|(text, _)| !text.is_empty())
+            .collect();
+            let sizes: Vec<(f64, f64)> = lines
+                .iter()
+                .map(|(text, _)| self.text.size(&*widget, text))
+                .collect();
+            let line_height = sizes.iter().map(|size| size.1).fold(0.0, f64::max);
+            let text_width = sizes.iter().map(|size| size.0).fold(0.0, f64::max);
+            if !lines.is_empty() {
+                let left = beside(x, text_width + 2.0 * NOTE_PAD, width);
+                fill_rounded(
                     snapshot,
-                    (beside(x, text_width, width), top),
-                    text,
-                    &gdk::RGBA::new(1.0, 0.9, 0.5, alpha),
+                    (left, NOTE_TOP),
+                    (
+                        text_width + 2.0 * NOTE_PAD,
+                        line_height * lines.len() as f64 + NOTE_PAD,
+                    ),
+                    RADIUS,
+                    &OVERLAY_BG.alpha(0.82),
                 );
+                for (index, (text, alpha)) in lines.iter().enumerate() {
+                    self.text.draw(
+                        &*widget,
+                        snapshot,
+                        (
+                            left + NOTE_PAD,
+                            NOTE_TOP + NOTE_PAD / 2.0 + index as f64 * line_height,
+                        ),
+                        text,
+                        &ACCENT.alpha(*alpha),
+                    );
+                }
             }
 
             if let Some(label) = &model.label {

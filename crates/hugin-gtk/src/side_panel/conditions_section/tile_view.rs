@@ -33,7 +33,7 @@ mod imp {
             obj.set_hexpand(true);
             obj.add_css_class("tile");
             for (label, class) in [
-                (&self.caption, "tile-caption"),
+                (&self.caption, "legend"),
                 (&self.value, "tile-value"),
                 (&self.detail, "tile-detail"),
             ] {

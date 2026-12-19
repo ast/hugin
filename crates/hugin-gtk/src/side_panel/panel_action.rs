@@ -34,13 +34,8 @@ pub enum PanelAction {
     Bands(bool),
     /// Show or hide the names of known frequencies on the display.
     Labels(bool),
-    /// A signal that was found was chosen from the list: tune to where
-    /// it is strongest, in Hz.
-    Signal(f64),
-    /// Look for signals, or stop.
-    FindSignals(bool),
-    /// Say what the signal the channel is on may be.
-    Identify,
+    /// The sections that are open now, in the order they are shown.
+    Sections([bool; 5]),
     /// A band was chosen: go to it. Its edges, in Hz.
     Band {
         lo_hz: f64,

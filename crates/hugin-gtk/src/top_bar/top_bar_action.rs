@@ -11,6 +11,8 @@ pub enum TopBarAction {
     Preset(usize),
     /// The volume control's position, from 0 to 1.
     Volume(f64),
+    /// Silence the sound, or let it be heard again.
+    Mute(bool),
     /// Show or hide the settings panel.
     PanelRevealed(bool),
 }

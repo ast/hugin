@@ -4,6 +4,9 @@ use super::Window;
 use crate::actions::Act;
 use crate::display_settings::DisplaySettings;
 use crate::format::format_hz;
+use crate::palette::Palette;
+use crate::{about, shortcuts};
+use gtk::glib;
 use gtk::prelude::*;
 use hugin_bandplan::{BOOKMARKS_FILE, Bookmarks, Kind, Station, UtcTime};
 use hugin_proto::{Command, WindowKind};
@@ -97,6 +100,20 @@ impl Window {
                 display.decay_db_per_s = db_per_s as f32;
                 self.set_display(display.normalized());
             }
+            Act::Palette(name) => match Palette::parse(&name) {
+                Some(palette) => {
+                    let mut display = self.view.display();
+                    display.palette = palette;
+                    self.set_display(display);
+                }
+                None => eprintln!("hugin-gtk: there is no palette '{name}'"),
+            },
+            Act::PeakHold(hold) => {
+                let mut display = self.view.display();
+                display.peak_hold = hold;
+                self.set_display(display);
+            }
+            Act::PeakClear => self.view.clear_peak(),
             Act::Panel(revealed) => {
                 self.panel.set_revealed(revealed);
                 self.top_bar.show_panel_revealed(revealed);
@@ -136,29 +153,6 @@ impl Window {
             Act::Mute(muted) => self.set_volume(self.volume.get(), muted),
             Act::Bands(shown) => self.set_annotations(|annotations| annotations.bands = shown),
             Act::Labels(shown) => self.set_annotations(|annotations| annotations.labels = shown),
-            Act::Signals(wanted) => {
-                let mut settings = self.settings.get();
-                settings.signals = wanted;
-                self.keep(settings);
-                session.find_signals(wanted);
-                self.show_signals();
-            }
-            Act::SignalStep(steps) => {
-                if let Some(peak_hz) = self.signal_stepped(steps, false) {
-                    self.tune_station(peak_hz, None);
-                    return;
-                }
-            }
-            Act::UnknownStep(steps) => {
-                if let Some(peak_hz) = self.signal_stepped(steps, true) {
-                    self.tune_station(peak_hz, None);
-                    return;
-                }
-            }
-            Act::Identify => {
-                self.identify();
-                return;
-            }
             Act::BandAt(hz) => {
                 let band = self
                     .plan
@@ -235,6 +229,17 @@ impl Window {
                 self.close_menu();
                 self.view.focus();
             }
+            // Asked for again, a window that is up is put away.
+            Act::Shortcuts => {
+                self.beside(&self.shortcuts, |main| {
+                    shortcuts::show(main, &self.bindings)
+                });
+                return;
+            }
+            Act::About => {
+                self.beside(&self.about, about::show);
+                return;
+            }
             Act::Quit => {
                 self.save_now();
                 self.app.quit();
@@ -266,18 +271,6 @@ impl Window {
         (hz != start).then_some(hz)
     }
 
-    /// Where the signal `steps` on from the channel is strongest, among
-    /// all that were found or only those the band plan does not name.
-    fn signal_stepped(&self, steps: i32, unknown_only: bool) -> Option<f64> {
-        let from = self
-            .tuned_hz()
-            .or(self.session.band().map(|(center, _)| center))?;
-        crate::found::stepped(&self.found.borrow(), from, steps, |found| {
-            !unknown_only || found.unknown()
-        })
-        .map(|found| found.peak_hz.round())
-    }
-
     /// Changes the bookmarks file and shows what it holds now. The file
     /// is read first, so that what was written into it by hand stays; one
     /// that cannot be understood is left alone.
@@ -297,6 +290,26 @@ impl Window {
         self.load_plan();
     }
 
+    /// Brings up a window beside the main one, or closes it if it is
+    /// up already. `kept` remembers it while it is.
+    fn beside(
+        &self,
+        kept: &glib::WeakRef<gtk::Window>,
+        show: impl FnOnce(&gtk::Window) -> gtk::Window,
+    ) {
+        if let Some(open) = kept.upgrade().filter(|window| window.is_visible()) {
+            open.close();
+            kept.set(None);
+        } else if let Some(main) = self
+            .app
+            .windows()
+            .into_iter()
+            .find(|window| window.is::<gtk::ApplicationWindow>())
+        {
+            kept.set(Some(&show(&main)));
+        }
+    }
+
     fn set_volume(&self, position: f64, muted: bool) {
         let position = if position.is_finite() {
             position.clamp(0.0, 1.0)
@@ -306,6 +319,6 @@ impl Window {
         self.volume.set(position);
         self.muted.set(muted);
         self.session.set_volume(if muted { 0.0 } else { position });
-        self.top_bar.show_volume(position);
+        self.top_bar.show_volume(position, muted);
     }
 }

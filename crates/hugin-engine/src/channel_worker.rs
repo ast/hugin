@@ -242,6 +242,7 @@ impl Chain {
         ddc.process(frame.samples(), &mut self.iq);
         self.demodulated.clear();
         self.demod.process(&self.iq, &mut self.demodulated);
+        let level_dbfs = self.demod.level().map(|power| 10.0 * power.log10());
         self.agc.process(&mut self.demodulated);
         let produced = self.pending.len();
         self.interpolator
@@ -263,6 +264,7 @@ impl Chain {
             let _ = self.audio.send(Arc::new(AudioPacket {
                 t: StreamTime(self.clock_us),
                 discontinuity: self.discontinuity,
+                level_dbfs,
                 samples,
             }));
             self.clock_us += AudioPacket::DURATION_US;

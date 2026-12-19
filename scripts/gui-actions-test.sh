@@ -35,8 +35,6 @@ export XDG_CONFIG_HOME=$runtime/config
 # directory to show from, and nothing is fetched. SCREEN is the size of
 # the screen, for screenshots of more than fits on 1280x720.
 export XDG_CACHE_HOME=${HUGIN_CACHE:-$runtime/cache}
-# The log of signals seen is this run's own.
-export XDG_DATA_HOME=$runtime/data
 unset WAYLAND_DISPLAY DISPLAY SWAYSOCK
 printf 'output HEADLESS-1 mode --custom %s\ndefault_border none\n' "${SCREEN:-1280x720}" > "$runtime/sway.conf"
 
@@ -127,6 +125,15 @@ act mode "'usb'"; act preset "'2.7k'"; act decay 30.0
 act menu; sleep 0.6; shot menu
 act focus-display
 
+# The windows beside the main one: asked for, they come up; asked for
+# again, they go away.
+act shortcuts; sleep 0.6; shot shortcuts
+kill -0 $gtk_pid 2>/dev/null && echo "ok    shortcuts comes up" || { echo "FAIL  shortcuts ended the program"; failed=1; }
+act shortcuts; sleep 0.4
+act about; sleep 0.6; shot about
+act about; sleep 0.4
+kill -0 $gtk_pid 2>/dev/null && echo "ok    about comes up and goes" || { echo "FAIL  about ended the program"; failed=1; }
+
 # The band plan: stepping through known frequencies and bands, switching
 # what is drawn, and bookmarks, which are kept in a file.
 state_of() {
@@ -142,6 +149,14 @@ state_of bands | grep -q true && echo "ok    the band strip starts shown" || { e
 act bands
 state_of bands | grep -q false && echo "ok    bands switched off" || { echo "FAIL  bands still on"; failed=1; }
 act bands; act labels; act labels
+
+# The waterfall's colours and the curve of the strongest levels are
+# settings of the display, kept with the others.
+act palette "'even'"; act peak-hold; sleep 1.5; shot palette
+state_of palette | grep -q even && echo "ok    palette chosen" || { echo "FAIL  palette is not even"; failed=1; }
+state_of peak-hold | grep -q true && echo "ok    peak-hold switched on" || { echo "FAIL  peak-hold is not on"; failed=1; }
+act peak-clear; act peak-hold; act palette "'classic'"
+state_of palette | grep -q classic && echo "ok    palette back" || { echo "FAIL  palette is not classic"; failed=1; }
 bookmarks="$XDG_CONFIG_HOME/hugin/bookmarks.toml"
 act tune 7123000.0; act bookmark-add "'test net'"
 grep -q 'test net' "$bookmarks" 2>/dev/null && echo "ok    bookmark-add" || { echo "FAIL  no bookmark in $bookmarks"; failed=1; }
@@ -150,33 +165,6 @@ act tune 7100000.0; act station-step 1
 act view-all; shot plan
 act bookmark-remove
 grep -q 'test net' "$bookmarks" 2>/dev/null && { echo "FAIL  bookmark-remove left it"; failed=1; } || echo "ok    bookmark-remove"
-
-# The signals the engine finds: the simulator's six stations, of which the
-# strongest line of each is stepped to, to within the width of an FFT bin.
-# A report comes every second.
-found=$(ctl signals --seconds 2 | tail -1)
-case "$found" in
-    # Six stations; the lines of some are told apart, and whether those of
-    # the AM station with the 1 kHz tone are, differs from report to report.
-    "9 signals"|"10 signals"|"11 signals") echo "ok    the engine finds the scene's signals" ;;
-    *) echo "FAIL  the engine found '$found'"; failed=1 ;;
-esac
-state_of signals | grep -q true && echo "ok    signals are looked for from the start" || { echo "FAIL  signals is not on"; failed=1; }
-sleep 1.5
-act tune 7040000.0
-act signal-step 1;                  expect "signal-step up"      "70500"
-act signal-step "int32 -1";         expect "signal-step down"    "70300"
-act unknown-step 2;                 expect "unknown-step"        "71181"
-act view-all; shot signals
-act signals
-state_of signals | grep -q false && echo "ok    signals switched off" || { echo "FAIL  signals still on"; failed=1; }
-act signals
-
-# Identifying the signal the channel is on. Without the catalogue, and
-# fetching nothing, there is only that to say; the program carries on.
-act tune 7050000.0; sleep 1.2
-act identify; sleep 0.5; shot identify
-expect "identify leaves the channel alone" "7050000 Hz"
 
 # Where the receiver is, is the engine's to know.
 ctl location | grep -q "not set" && echo "ok    no location to begin with" || { echo "FAIL  a location from nowhere"; failed=1; }

@@ -83,10 +83,11 @@ mod imp {
             self.parent_constructed();
             let obj = self.obj();
             obj.set_orientation(gtk::Orientation::Vertical);
-            obj.set_spacing(8);
+            obj.set_spacing(crate::theme::GAP);
 
             self.message.set_xalign(0.0);
             self.message.set_wrap(true);
+            self.message.add_css_class("dim-label");
             obj.append(&self.message);
 
             // The sun and the storms, which are words, side by side;
@@ -103,9 +104,7 @@ mod imp {
                 .append(&row(&[&self.sun, &self.storms], true));
             self.instruments
                 .append(&row(&[&self.flux, &self.kp, &self.carries], false));
-            self.range.set_margin_top(2);
             self.instruments.append(&self.range);
-            self.amateur.set_margin_top(4);
             self.instruments.append(&self.amateur);
             self.instruments.append(&self.broadcast);
             obj.append(&self.instruments);

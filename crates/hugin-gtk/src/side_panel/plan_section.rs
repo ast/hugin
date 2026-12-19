@@ -57,7 +57,12 @@ mod imp {
             self.parent_constructed();
             let obj = self.obj();
             obj.set_orientation(gtk::Orientation::Vertical);
-            obj.set_spacing(6);
+            obj.set_spacing(crate::theme::GAP);
+            self.bands.set_tooltip_text(Some(
+                "Show the bands as a strip along the bottom of the spectrum",
+            ));
+            self.labels
+                .set_tooltip_text(Some("Show the names of known frequencies on the spectrum"));
 
             self.here.set_xalign(0.0);
             self.here.set_wrap(true);

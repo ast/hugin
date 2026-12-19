@@ -1,4 +1,5 @@
 use crate::format::format_hz;
+use crate::notice::NoticeText;
 
 /// The receiver as the status line describes it.
 #[derive(Debug, Clone, PartialEq)]
@@ -29,18 +30,32 @@ pub struct Status {
     pub audio_dropouts: u64,
 }
 
+/// How much what the status line says matters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Severity {
+    /// As it should be.
+    Normal,
+    /// Works, but not as wanted.
+    Caution,
+    /// Does not work.
+    Fault,
+}
+
 impl Status {
-    /// The one line to show: the most serious thing there is to say.
-    pub fn text(&self) -> String {
+    /// What the line says first, and how much it matters: a problem that
+    /// stops the program if there is one, else what the receiver is doing.
+    pub fn message(&self) -> (Severity, String) {
         if !self.fault.is_empty() {
-            return self.fault.clone();
+            return (Severity::Fault, self.fault.clone());
         }
         if !self.refusal.is_empty() {
-            return format!("The engine refused: {}", self.refusal);
+            return (
+                Severity::Fault,
+                format!("The engine refused: {}", self.refusal),
+            );
         }
         let Some(receiver) = &self.receiver else {
-            return "No receiver is open. Start one with: hugin-ctl open sim && hugin-ctl start"
-                .to_string();
+            return (Severity::Caution, "No receiver is open".to_string());
         };
         let mut text = format!(
             "{}  ·  centre {}  ·  {} kS/s  ·  {}",
@@ -56,20 +71,56 @@ impl Status {
         if !self.band.is_empty() {
             text.push_str(&format!("  ·  in {}", self.band));
         }
+        (Severity::Normal, text)
+    }
+
+    /// What is said over the display when there is no spectrum to show
+    /// there: the fault, or that no receiver is open. `None` when the
+    /// display has its spectrum.
+    pub fn notice(&self) -> Option<NoticeText> {
+        if !self.fault.is_empty() {
+            // "What is wrong: why" reads better as two lines.
+            let (title, detail) = self
+                .fault
+                .split_once(": ")
+                .unwrap_or((self.fault.as_str(), ""));
+            return Some(NoticeText {
+                title: title.to_string(),
+                detail: detail.to_string(),
+            });
+        }
+        if self.receiver.is_none() {
+            return Some(NoticeText {
+                title: "No receiver is open".to_string(),
+                detail: "Open one with “hugin-ctl open sim” and “hugin-ctl start”, \
+                         or start the engine with --device."
+                    .to_string(),
+            });
+        }
+        None
+    }
+
+    /// What is not as wanted though the program works, for the end of
+    /// the line; empty when all is well or when there is a fault to show.
+    pub fn cautions(&self) -> String {
+        if self.message().0 != Severity::Normal {
+            return String::new();
+        }
+        let mut cautions = Vec::new();
         if self.out_of_band {
-            text.push_str("  ·  the channel is outside the receiver's band");
+            cautions.push("the channel is outside the receiver's band".to_string());
         }
         if self.no_audio_output {
-            text.push_str("  ·  no audio output");
+            cautions.push("no audio output".to_string());
         }
         if !self.audio_error.is_empty() {
-            text.push_str(&format!("  ·  sound card: {}", self.audio_error));
+            cautions.push(format!("sound card: {}", self.audio_error));
         } else if self.audio_dropouts == 1 {
-            text.push_str("  ·  1 audio dropout");
+            cautions.push("1 audio dropout".to_string());
         } else if self.audio_dropouts > 1 {
-            text.push_str(&format!("  ·  {} audio dropouts", self.audio_dropouts));
+            cautions.push(format!("{} audio dropouts", self.audio_dropouts));
         }
-        text
+        cautions.join("  ·  ")
     }
 }
 
@@ -80,7 +131,10 @@ mod tests {
     #[test]
     fn the_most_serious_thing_is_shown() {
         let mut status = Status::default();
-        assert!(status.text().starts_with("No receiver is open"));
+        assert_eq!(
+            status.message(),
+            (Severity::Caution, "No receiver is open".to_string())
+        );
         status.receiver = Some(ReceiverStatus {
             label: "Simulator".into(),
             center_hz: 7_100_000.0,
@@ -89,24 +143,53 @@ mod tests {
         });
         status.no_audio_output = true;
         assert_eq!(
-            status.text(),
-            "Simulator  ·  centre 7.100 MHz  ·  768 kS/s  ·  streaming  ·  no audio output"
+            status.message(),
+            (
+                Severity::Normal,
+                "Simulator  ·  centre 7.100 MHz  ·  768 kS/s  ·  streaming".to_string()
+            )
         );
+        assert_eq!(status.cautions(), "no audio output");
         status.no_audio_output = false;
         status.band = "40 m, CW".into();
-        assert!(status.text().ends_with("streaming  ·  in 40 m, CW"));
-        status.band.clear();
+        assert!(status.message().1.ends_with("streaming  ·  in 40 m, CW"));
+        assert_eq!(status.cautions(), "");
         status.audio_dropouts = 3;
-        assert!(status.text().ends_with("streaming  ·  3 audio dropouts"));
+        status.out_of_band = true;
+        assert_eq!(
+            status.cautions(),
+            "the channel is outside the receiver's band  ·  3 audio dropouts"
+        );
         status.audio_error = "the device is gone".into();
         assert!(
             status
-                .text()
-                .ends_with("streaming  ·  sound card: the device is gone")
+                .cautions()
+                .ends_with("sound card: the device is gone")
         );
+        assert_eq!(status.notice(), None);
+        // A fault is all there is to say.
         status.refusal = "no such channel".into();
-        assert_eq!(status.text(), "The engine refused: no such channel");
-        status.fault = "Not connected".into();
-        assert_eq!(status.text(), "Not connected");
+        assert_eq!(
+            status.message(),
+            (
+                Severity::Fault,
+                "The engine refused: no such channel".to_string()
+            )
+        );
+        assert_eq!(status.cautions(), "");
+        status.fault = "Not connected to the engine: no such socket".into();
+        assert_eq!(
+            status.message(),
+            (
+                Severity::Fault,
+                "Not connected to the engine: no such socket".to_string()
+            )
+        );
+        let notice = status.notice().unwrap();
+        assert_eq!(notice.title, "Not connected to the engine");
+        assert_eq!(notice.detail, "no such socket");
+        // Without a receiver there is nothing to show, and that is said.
+        let idle = Status::default();
+        assert_eq!(idle.notice().unwrap().title, "No receiver is open");
     }
 }

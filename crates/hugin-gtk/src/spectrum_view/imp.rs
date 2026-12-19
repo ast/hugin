@@ -1,18 +1,18 @@
 use super::annotations::{self, Annotations};
 use super::band_overlay::{BandModel, BandOverlay};
+use super::channel_overlay::{ChannelModel, ChannelOverlay, edge_note};
 use super::edge::Edge;
 use super::gl_loader::load_gl;
 use super::marker::Marker;
 use super::pointer_overlay::{Pointer, PointerOverlay};
 use super::renderer::Renderer;
 use super::scales::{ScaleOverlay, Scales};
-use super::signal_overlay::{SignalMarks, SignalOverlay, Tone};
+use super::time_overlay::{TimeOverlay, TimeScale};
 use super::view::View;
 use super::view_action::ViewAction;
 use crate::annotation_settings::AnnotationSettings;
 use crate::display_settings::DisplaySettings;
 use crate::format::format_hz;
-use crate::found::{Familiar, Found};
 use gtk::subclass::prelude::*;
 use gtk::{gdk, glib, prelude::*};
 use hugin_bandplan::{Kind, Plan, UtcTime};
@@ -58,6 +58,13 @@ const ROOM: f64 = 1.1;
 /// from following it: until the engine has reported the move.
 const HOLD: Duration = Duration::from_millis(1500);
 
+/// How much of the view's width a notch of sideways scrolling moves it.
+const SCROLL_PAN: f64 = 0.04;
+
+/// How often the level under a pointer that stays where it is, is read
+/// anew: often enough to follow a signal, seldom enough to be read.
+const LEVEL_EVERY: Duration = Duration::from_millis(250);
+
 /// Widest view when no receiver is open, in Hz.
 const DEFAULT_MAX_SPAN_HZ: f64 = 10e6;
 
@@ -95,11 +102,14 @@ enum Press {
     Band {
         view: View,
         x: f64,
+        /// Whether it has become a drag, which pans.
+        moved: bool,
     },
     /// On the label of this number; dragging from it still pans.
     Label {
         view: View,
         index: usize,
+        moved: bool,
     },
 }
 
@@ -127,6 +137,18 @@ pub(super) fn zone_at(x: f64, y: f64, plot_height: f64, edges: Option<(f64, f64)
     }
 }
 
+/// The level at a frequency in a row of `levels` that covers `range`
+/// in Hz, in dBFS; `None` where the row has nothing.
+pub(super) fn level_at(levels: &[u8], (f_lo, f_hi): (f64, f64), freq_hz: f64) -> Option<f32> {
+    if levels.is_empty() || !(f_lo..f_hi).contains(&freq_hz) {
+        return None;
+    }
+    let bin = ((freq_hz - f_lo) / (f_hi - f_lo) * levels.len() as f64) as usize;
+    let level = *levels.get(bin)?;
+    (level != SpectrumFrame::NO_DATA)
+        .then_some(SpectrumFrame::DB_FLOOR + (level as f32 - 1.0) * SpectrumFrame::DB_STEP)
+}
+
 /// The frequency a pointer at `x` of `width` pixels points at: rounded to
 /// the finest step a pixel can tell apart, so that pointing at a signal
 /// gives a round number.
@@ -143,11 +165,10 @@ pub struct SpectrumView {
     // The layers over the GL display, bottom to top. Each is recorded
     // again only when what it shows changes.
     scales: ScaleOverlay,
+    time: TimeOverlay,
     bands: BandOverlay,
-    signal_layer: SignalOverlay,
+    channel: ChannelOverlay,
     pointer_layer: PointerOverlay,
-    /// The signals the engine found.
-    found: RefCell<Rc<Vec<Found>>>,
     /// What is known about frequencies.
     plan: RefCell<Rc<Plan>>,
     /// What of it is shown.
@@ -170,6 +191,13 @@ pub struct SpectrumView {
     pub(super) markers: RefCell<Vec<Marker>>,
     /// The levels of the newest row.
     pub(super) newest: RefCell<Vec<u8>>,
+    /// The frequencies the newest row covers, from and to, in Hz.
+    newest_range: Cell<(f64, f64)>,
+    /// How much signal a row of the waterfall is, in seconds; zero
+    /// before the first row.
+    row_seconds: Cell<f64>,
+    /// When the level under the pointer was last read.
+    level_read: Cell<Option<Instant>>,
     /// Pointer position in widget coordinates, if over the display.
     pointer: Cell<Option<(f64, f64)>>,
     press: Cell<Option<Press>>,
@@ -200,14 +228,16 @@ impl ObjectImpl for SpectrumView {
         self.area.set_vexpand(true);
         // The overlays only draw; the pointer belongs to this widget.
         self.scales.set_can_target(false);
+        self.time.set_can_target(false);
         self.bands.set_can_target(false);
+        self.channel.set_can_target(false);
         self.pointer_layer.set_can_target(false);
         let stack = gtk::Overlay::new();
         stack.set_child(Some(&self.area));
         stack.add_overlay(&self.scales);
+        stack.add_overlay(&self.time);
         stack.add_overlay(&self.bands);
-        self.signal_layer.set_can_target(false);
-        stack.add_overlay(&self.signal_layer);
+        stack.add_overlay(&self.channel);
         stack.add_overlay(&self.pointer_layer);
         obj.append(&stack);
 
@@ -293,9 +323,24 @@ impl ObjectImpl for SpectrumView {
         ));
         obj.add_controller(menu);
 
+        // A second click on the strip of bands shows the band whole.
+        let click = gtk::GestureClick::new();
+        click.set_button(gdk::BUTTON_PRIMARY);
+        click.connect_pressed(glib::clone!(
+            #[weak]
+            obj,
+            move |_, presses, x, y| {
+                if presses == 2 {
+                    obj.imp().double_click(x, y);
+                }
+            }
+        ));
+        obj.add_controller(click);
+
         // Keys bound to the display act while it has the keyboard, which a
-        // click gives it.
+        // click gives it; a thin frame shows when that is so.
         self.area.set_focusable(true);
+        self.area.add_css_class("display");
 
         let motion = gtk::EventControllerMotion::new();
         motion.connect_motion(glib::clone!(
@@ -366,58 +411,12 @@ impl SpectrumView {
         {
             words.push_str(&format!(" · est. {}", estimate.rate(freq_hz).name()));
         }
-        // What was found there, if the pointer is on a signal.
-        if let Some(found) = self.found.borrow().iter().find(|f| f.contains(freq_hz)) {
-            if !words.is_empty() {
-                words.push_str(" · ");
-            }
-            words.push_str(&format!("signal {} wide, {}", found.width(), found.words()));
-        }
         words
     }
 
     pub(super) fn set_estimate(&self, estimate: Option<Estimate>) {
         if self.estimate.replace(estimate) != estimate {
             self.update_pointer();
-        }
-    }
-
-    pub(super) fn set_found(&self, found: Rc<Vec<Found>>) {
-        // The same report as before is the usual case between reports.
-        if Rc::ptr_eq(&self.found.borrow(), &found) {
-            return;
-        }
-        self.found.replace(found);
-        self.update_scales();
-    }
-
-    /// Where the signals found are marked, for the view as it is now.
-    fn signal_marks(&self) -> SignalMarks {
-        let Some(view) = self.view.get() else {
-            return SignalMarks::default();
-        };
-        let width = self.width();
-        let marks = self
-            .found
-            .borrow()
-            .iter()
-            .filter(|found| found.hi_hz >= view.f_lo() && found.lo_hz <= view.f_hi())
-            .map(|found| {
-                let tone = match found.what {
-                    Familiar::Known(_) => Tone::Known,
-                    Familiar::Seen => Tone::Seen,
-                    Familiar::New => Tone::New,
-                };
-                (
-                    view.x_of(found.lo_hz) * width,
-                    view.x_of(found.hi_hz) * width,
-                    tone,
-                )
-            })
-            .collect();
-        SignalMarks {
-            marks,
-            top: self.plot_height(),
         }
     }
 
@@ -503,11 +502,19 @@ impl SpectrumView {
 
     pub(super) fn set_display(&self, display: DisplaySettings) {
         let display = display.normalized();
-        if self.display.replace(display) == display {
+        let was = self.display.replace(display);
+        if was == display {
             return;
         }
         if let Some(renderer) = self.renderer.borrow_mut().as_mut() {
             renderer.set_decay(display.decay());
+            renderer.set_peak_hold(display.peak_hold);
+            if was.palette != display.palette {
+                self.area.make_current();
+                if self.area.error().is_none() {
+                    renderer.set_palette(display.palette);
+                }
+            }
         }
         self.area.queue_render();
         // The split decides how many rows of names there is room for.
@@ -530,9 +537,26 @@ impl SpectrumView {
         if let Some(renderer) = self.renderer.borrow_mut().as_mut() {
             renderer.push_row(frame);
             self.area.queue_render();
-            let mut newest = self.newest.borrow_mut();
-            newest.clear();
-            newest.extend_from_slice(frame.trace(0));
+            {
+                let mut newest = self.newest.borrow_mut();
+                newest.clear();
+                newest.extend_from_slice(frame.trace(0));
+            }
+            self.newest_range.set((frame.f_lo, frame.f_hi));
+            // The waterfall's speed is that of its rows.
+            if self.row_seconds.replace(frame.dur_us as f64 * 1e-6) != frame.dur_us as f64 * 1e-6 {
+                self.update_time();
+            }
+            // The level under a pointer that is not moved is read anew
+            // now and then, not with every row.
+            if self.pointer.get().is_some()
+                && self
+                    .level_read
+                    .get()
+                    .is_none_or(|read| read.elapsed() >= LEVEL_EVERY)
+            {
+                self.update_pointer();
+            }
         }
     }
 
@@ -546,7 +570,10 @@ impl SpectrumView {
         }
         match load_gl().and_then(Renderer::new) {
             Ok(mut renderer) => {
-                renderer.set_decay(self.display.get().decay());
+                let display = self.display.get();
+                renderer.set_decay(display.decay());
+                renderer.set_peak_hold(display.peak_hold);
+                renderer.set_palette(display.palette);
                 *self.renderer.borrow_mut() = Some(renderer);
             }
             Err(reason) => self.emit(ViewAction::Fault(format!(
@@ -564,8 +591,8 @@ impl SpectrumView {
                 self.view.get().unwrap_or(View::new(0.0, 1.0)),
                 (width, height),
                 (self.plot_height() * scale as f64) as f32,
-                display.spectrum_db(),
-                display.waterfall_db(),
+                scale as f32,
+                &display,
                 &self.markers.borrow(),
             );
         }
@@ -584,9 +611,51 @@ impl SpectrumView {
             annotations: self.annotations.borrow().clone(),
             plot_height: self.plot_height(),
         });
-        self.signal_layer.set(self.signal_marks());
+        self.update_time();
+        self.update_channel();
         // What is under the pointer may be something else now.
         self.update_pointer();
+    }
+
+    /// Hands the time scale how fast the waterfall runs: a row of it is
+    /// a device pixel high.
+    fn update_time(&self) {
+        self.time.set(TimeScale {
+            top: self.plot_height(),
+            seconds_per_pixel: self.row_seconds.get() * self.area.scale_factor() as f64,
+        });
+    }
+
+    /// Hands the channel's layer what it says of the selected channel:
+    /// its frequency, and the edge that is being dragged.
+    pub(super) fn update_channel(&self) {
+        let markers = self.markers.borrow();
+        let (Some(view), Some(marker)) = (
+            self.view.get(),
+            markers.iter().find(|marker| marker.selected),
+        ) else {
+            self.channel.set(ChannelModel::default());
+            return;
+        };
+        let width = self.width();
+        let x_of = |freq_hz: f64| (view.x_of(freq_hz) * width).round();
+        let edge = match self.press.get() {
+            Some(Press::Edge { edge, .. }) => {
+                let edge_hz = match edge {
+                    Edge::Low => marker.low_hz,
+                    Edge::High => marker.high_hz,
+                };
+                Some((
+                    x_of(edge_hz),
+                    edge_note(edge_hz - marker.center_hz, marker.high_hz - marker.low_hz),
+                ))
+            }
+            _ => None,
+        };
+        self.channel.set(ChannelModel {
+            flag: Some((x_of(marker.center_hz), format_hz(marker.center_hz, 1.0))),
+            edge,
+        });
     }
 
     /// Hands the pointer's layer what is under the pointer. This is all
@@ -604,9 +673,13 @@ impl SpectrumView {
             Zone::Label(index) => annotations.labels.get(index).cloned(),
             _ => None,
         };
+        self.level_read.set(Some(Instant::now()));
+        let level = level_at(&self.newest.borrow(), self.newest_range.get(), freq_hz)
+            .map_or(String::new(), |db| format!("{db:.0} dBFS"));
         self.pointer_layer.set(Pointer {
             at: Some((x, y)),
             frequency: format_hz(freq_hz, view.span_hz / width),
+            level,
             band: self.describe(freq_hz),
             label,
             strip_top: self.plot_height() - annotations.strip_height(),
@@ -616,15 +689,38 @@ impl SpectrumView {
     fn pointer_moved(&self, pointer: Option<(f64, f64)>) {
         self.pointer.set(pointer);
         self.update_pointer();
-        // The pointer shows what a drag would do here.
-        let cursor = pointer.and_then(|(x, y)| match self.zone(x, y) {
-            Zone::Split => Some("row-resize"),
-            Zone::Edge(_) => Some("ew-resize"),
-            Zone::Levels => Some("ns-resize"),
-            Zone::Label(_) => Some("pointer"),
-            Zone::Band => None,
-        });
+        self.show_cursor();
+    }
+
+    /// The pointer shows what a drag would do where it is, and what the
+    /// drag in progress does.
+    fn show_cursor(&self) {
+        let cursor = match self.press.get() {
+            Some(Press::Split { .. }) => Some("row-resize"),
+            Some(Press::Edge { .. }) => Some("ew-resize"),
+            Some(Press::Levels { .. }) => Some("ns-resize"),
+            Some(Press::Band { moved: true, .. } | Press::Label { moved: true, .. }) => {
+                Some("grabbing")
+            }
+            _ => self.pointer.get().and_then(|(x, y)| match self.zone(x, y) {
+                Zone::Split => Some("row-resize"),
+                Zone::Edge(_) => Some("ew-resize"),
+                Zone::Levels => Some("ns-resize"),
+                Zone::Label(_) => Some("pointer"),
+                Zone::Band => None,
+            }),
+        };
         self.obj().set_cursor_from_name(cursor);
+    }
+
+    /// A second click: on the strip of bands, shows that band whole.
+    fn double_click(&self, x: f64, y: f64) {
+        let Some(view) = self.view.get() else { return };
+        let plot_height = self.plot_height();
+        let strip_top = plot_height - self.annotations.borrow().strip_height();
+        if self.zone(x, y) == Zone::Band && (strip_top..plot_height).contains(&y) {
+            self.emit(ViewAction::Band(view.freq_at(x / self.width())));
+        }
     }
 
     fn scroll(&self, modifiers: gdk::ModifierType, dx: f64, dy: f64) {
@@ -661,8 +757,13 @@ impl SpectrumView {
                     .zoomed(RANGE_ZOOM.powf(dy as f32), from_top),
             );
         } else if let Some(mut view) = self.view.get() {
-            let x = pointer.map_or(0.5, |(x, _)| x / self.width());
-            view.zoom(x, 1.25f64.powf(dy), self.max_span());
+            // Sideways moves the view, up and down zooms about the pointer.
+            if dx.abs() > dy.abs() {
+                view.pan(-dx * SCROLL_PAN);
+            } else {
+                let x = pointer.map_or(0.5, |(x, _)| x / self.width());
+                view.zoom(x, 1.25f64.powf(dy), self.max_span());
+            }
             self.set_view(view);
         }
     }
@@ -704,6 +805,14 @@ impl SpectrumView {
 
     pub(super) fn set_anchor(&self, anchor: Option<f64>) {
         self.anchor.set(anchor);
+    }
+
+    /// Forgets the strongest levels kept for the second curve.
+    pub(super) fn clear_peak(&self) {
+        if let Some(renderer) = self.renderer.borrow_mut().as_mut() {
+            renderer.clear_peak();
+            self.area.queue_render();
+        }
     }
 
     pub(super) fn focus(&self) {
@@ -777,10 +886,19 @@ impl SpectrumView {
             Zone::Levels => Some(Press::Levels {
                 display: self.display.get(),
             }),
-            Zone::Label(index) => self.view.get().map(|view| Press::Label { view, index }),
-            Zone::Band => self.view.get().map(|view| Press::Band { view, x }),
+            Zone::Label(index) => self.view.get().map(|view| Press::Label {
+                view,
+                index,
+                moved: false,
+            }),
+            Zone::Band => self.view.get().map(|view| Press::Band {
+                view,
+                x,
+                moved: false,
+            }),
         };
         self.press.set(press);
+        self.update_channel();
     }
 
     fn drag_update(&self, dx: f64, dy: f64) {
@@ -803,10 +921,32 @@ impl SpectrumView {
                     self.emit(ViewAction::PassbandEdge { edge, freq_hz });
                 }
             }
-            Some(Press::Band { mut view, .. } | Press::Label { mut view, .. }) => {
+            Some(press @ (Press::Band { .. } | Press::Label { .. })) => {
                 if dx.abs() < CLICK_SLOP && dy.abs() < CLICK_SLOP {
                     return;
                 }
+                // From here on the display is held and moved.
+                let (press, mut view) = match press {
+                    Press::Band { view, x, .. } => (
+                        Press::Band {
+                            view,
+                            x,
+                            moved: true,
+                        },
+                        view,
+                    ),
+                    Press::Label { view, index, .. } => (
+                        Press::Label {
+                            view,
+                            index,
+                            moved: true,
+                        },
+                        view,
+                    ),
+                    _ => return,
+                };
+                self.press.set(Some(press));
+                self.show_cursor();
                 view.pan(dx / self.width());
                 self.set_view(view);
             }
@@ -818,11 +958,13 @@ impl SpectrumView {
         // A press without movement is a click, which tunes: to the place,
         // or to what the name clicked on stands for.
         let press = self.press.take();
+        self.show_cursor();
+        self.update_channel();
         if dx.abs() >= CLICK_SLOP || dy.abs() >= CLICK_SLOP {
             return;
         }
         match press {
-            Some(Press::Band { view, x }) => {
+            Some(Press::Band { view, x, .. }) => {
                 self.emit(ViewAction::Tune(pointed_at(view, x, self.width())));
             }
             Some(Press::Label { index, .. }) => {
@@ -857,6 +999,21 @@ mod tests {
         assert_eq!(zone_at(10.0, 197.0, 200.0, None), Zone::Split);
         // The waterfall has no level scale.
         assert_eq!(zone_at(10.0, 400.0, 200.0, None), Zone::Band);
+    }
+
+    #[test]
+    fn the_level_under_the_pointer() {
+        // Four bins over 7.0 to 7.4 MHz; the second has no data.
+        let levels = [1u8, 0, 81, 201];
+        let range = (7.0e6, 7.4e6);
+        assert_eq!(level_at(&levels, range, 7.05e6), Some(-180.0));
+        assert_eq!(level_at(&levels, range, 7.15e6), None);
+        assert_eq!(level_at(&levels, range, 7.25e6), Some(-120.0));
+        assert_eq!(level_at(&levels, range, 7.39e6), Some(-30.0));
+        // Outside the row, and with no row at all.
+        assert_eq!(level_at(&levels, range, 7.4e6), None);
+        assert_eq!(level_at(&levels, range, 6.9e6), None);
+        assert_eq!(level_at(&[], range, 7.1e6), None);
     }
 
     #[test]

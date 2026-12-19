@@ -1,6 +1,7 @@
 //! The Hugin GTK4 client: spectrum and waterfall of the engine's receiver,
 //! with one receive channel to listen on.
 
+mod about;
 mod actions;
 mod annotation_settings;
 mod args;
@@ -8,22 +9,27 @@ mod context_menu;
 mod display_settings;
 mod edit;
 mod format;
-mod found;
 mod frequency_display;
-mod identify;
 mod keys;
+mod level_meter;
+mod main_menu;
 mod net;
+mod notice;
+mod palette;
+mod panel_settings;
 mod param_group;
 mod param_step;
 mod passband_edit;
 mod retune;
 mod session;
 mod settings;
+mod shortcuts;
 mod side_panel;
 mod spectrum_view;
 mod status;
 mod status_bar;
 mod style;
+mod theme;
 mod top_bar;
 mod window;
 
@@ -152,6 +158,8 @@ fn main() -> glib::ExitCode {
         }
         prefer_dark();
         style::install();
+        // The icon an installed program has under its name.
+        gtk::Window::set_default_icon_name("se.hugin.Gtk");
         Window::open(app, args.clone());
     });
     // The command line has been handled above; GTK gets none of it.

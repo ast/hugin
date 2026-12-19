@@ -8,10 +8,10 @@
 
 use super::annotations::{Annotations, LABEL_HEIGHT, LABEL_PAD, LANE_HEIGHT, Placed};
 use super::paint::{TextCache, fill};
+use crate::theme::{self, INK, OVERLAY_BG, SHADE};
 use gtk::glib;
+use gtk::prelude::*;
 use gtk::subclass::prelude::*;
-use gtk::{gdk, prelude::*};
-use hugin_bandplan::Kind;
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -21,24 +21,6 @@ pub struct BandModel {
     pub annotations: Rc<Annotations>,
     /// Height of the spectrum plot in widget coordinates.
     pub plot_height: f64,
-}
-
-/// The colour a kind of band or station is shown in.
-pub fn kind_color(kind: Kind, alpha: f32) -> gdk::RGBA {
-    let (red, green, blue) = match kind {
-        Kind::Amateur => (0.30, 0.75, 0.40),
-        Kind::Broadcast => (0.92, 0.56, 0.20),
-        Kind::Time => (0.86, 0.84, 0.36),
-        Kind::Beacon => (0.80, 0.46, 0.86),
-        Kind::Digital => (0.36, 0.76, 0.92),
-        Kind::Aero => (0.42, 0.56, 0.96),
-        Kind::Marine => (0.24, 0.70, 0.74),
-        Kind::Utility => (0.72, 0.72, 0.72),
-        Kind::Cb => (0.86, 0.42, 0.42),
-        Kind::Bookmark => (1.00, 0.85, 0.30),
-        Kind::Other => (0.60, 0.60, 0.66),
-    };
-    gdk::RGBA::new(red, green, blue, alpha)
 }
 
 /// Draws the name of a station with the line from it down to the bands,
@@ -60,7 +42,7 @@ pub fn draw_label(
         top,
         1.0,
         (strip_top - top).max(LABEL_HEIGHT),
-        &kind_color(kind, tick),
+        &theme::kind(kind).alpha(tick),
     );
     fill(
         snapshot,
@@ -68,7 +50,7 @@ pub fn draw_label(
         top,
         label.width,
         LABEL_HEIGHT,
-        &gdk::RGBA::new(0.05, 0.06, 0.08, back),
+        &OVERLAY_BG.alpha(back),
     );
     fill(
         snapshot,
@@ -76,14 +58,14 @@ pub fn draw_label(
         top,
         label.width,
         2.0,
-        &kind_color(kind, 0.95),
+        &theme::kind(kind).alpha(0.95),
     );
     text.draw(
         widget,
         snapshot,
         (label.left + LABEL_PAD, top + 1.0),
         &label.station.name,
-        &gdk::RGBA::new(1.0, 1.0, 1.0, 0.92),
+        &INK.alpha(0.92),
     );
 }
 
@@ -116,8 +98,8 @@ mod imp {
                 draw_label(&self.text, &*widget, snapshot, label, strip_top, false);
             }
 
-            let ink = gdk::RGBA::new(1.0, 1.0, 1.0, 0.92);
-            let divider = gdk::RGBA::new(0.0, 0.0, 0.0, 0.45);
+            let ink = INK.alpha(0.92);
+            let divider = SHADE.alpha(0.45);
             for bar in &annotations.bars {
                 let y = model.plot_height - (bar.lane + 1) as f64 * LANE_HEIGHT;
                 if y < 0.0 {
@@ -129,7 +111,7 @@ mod imp {
                     y,
                     bar.x1 - bar.x0,
                     LANE_HEIGHT - 1.0,
-                    &kind_color(bar.kind, 0.42),
+                    &theme::kind(bar.kind).alpha(0.42),
                 );
                 for x in &bar.dividers {
                     fill(snapshot, *x, y, 1.0, LANE_HEIGHT - 1.0, &divider);

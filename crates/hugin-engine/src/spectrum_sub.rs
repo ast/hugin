@@ -117,6 +117,7 @@ impl SpectrumSub {
                 0
             },
             kind: MediaKind::Spectrum,
+            level: MediaHeader::NO_LEVEL,
         };
 
         self.viewport.reset();

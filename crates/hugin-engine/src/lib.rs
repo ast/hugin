@@ -21,7 +21,6 @@ mod joined;
 mod open_device;
 mod running_stream;
 mod server;
-mod signals_sub;
 mod spectrum_row;
 mod spectrum_sub;
 mod spectrum_worker;

@@ -5,8 +5,9 @@
 //! its own with its shader and whatever it keeps:
 //!
 //! - [`Waterfall`]: the history of rows, and the plot's background;
-//! - [`Trace`]: the newest row as a curve over the plot;
-//! - [`Markers`]: the channels.
+//! - [`Markers`]: the channels, in two parts: their passbands under the
+//!   trace and their lines over it;
+//! - [`Trace`]: the newest row as a curve over the plot.
 //!
 //! The rows themselves are in [`History`]: a ring of texture rows, each
 //! with the frequency range it covers. The waterfall looks every pixel up
@@ -35,11 +36,13 @@ pub use markers::MAX_MARKERS;
 
 use super::marker::Marker;
 use super::view::View;
+use crate::display_settings::DisplaySettings;
+use crate::palette::Palette;
 use frame::Frame;
 use glow::HasContext;
 use history::{History, RowMeta};
 use hugin_proto::SpectrumFrame;
-use markers::Markers;
+use markers::{Markers, Part};
 use trace::Trace;
 use waterfall::Waterfall;
 
@@ -83,6 +86,24 @@ impl Renderer {
         self.trace.set_decay(db_per_s);
     }
 
+    /// Colours the waterfall in `palette`. Must be called with the GL
+    /// context current.
+    pub fn set_palette(&mut self, palette: Palette) {
+        // SAFETY: the context is current, as the caller promises.
+        unsafe { self.waterfall.set_palette(&self.gl, palette) };
+    }
+
+    /// Keeps the strongest level each frequency has had as a second
+    /// curve, or stops doing so.
+    pub fn set_peak_hold(&mut self, hold: bool) {
+        self.trace.set_peak_hold(hold);
+    }
+
+    /// Forgets the strongest levels kept.
+    pub fn clear_peak(&mut self) {
+        self.trace.clear_peak();
+    }
+
     /// Stores a new row at the top of the waterfall and advances the trace.
     /// Must be called with the GL context current.
     pub fn push_row(&mut self, frame: &SpectrumFrame) {
@@ -105,17 +126,18 @@ impl Renderer {
         }
     }
 
-    /// Draws into a viewport of this width and height in pixels, with the top
-    /// `plot_height` pixels showing the newest row as a trace between the
-    /// levels `spectrum_db`, and the waterfall below coloured between the
-    /// levels `waterfall_db`. Must be called with the GL context current.
+    /// Draws into a viewport of this width and height in pixels, `scale`
+    /// of them to a pixel of the layers above, with the top
+    /// `plot_height` pixels showing the newest row as a trace and the
+    /// waterfall below, each between the levels `display` gives it. Must
+    /// be called with the GL context current.
     pub fn draw(
         &mut self,
         view: View,
         (width, height): (i32, i32),
         plot_height: f32,
-        spectrum_db: (f32, f32),
-        waterfall_db: (f32, f32),
+        scale: f32,
+        display: &DisplaySettings,
         markers: &[Marker],
     ) {
         let gl = &self.gl;
@@ -126,15 +148,18 @@ impl Renderer {
                 width,
                 height,
                 plot_height,
+                scale,
                 view,
                 origin_hz: self.history.origin_hz,
             };
             gl.viewport(0, 0, width, height);
             gl.bind_vertex_array(Some(self.vertex_array));
 
-            self.waterfall.draw(gl, &frame, &self.history, waterfall_db);
-            self.trace.draw(gl, &frame, spectrum_db);
-            self.markers.draw(gl, &frame, markers);
+            self.waterfall
+                .draw(gl, &frame, &self.history, display.waterfall_db());
+            self.markers.draw(gl, &frame, markers, Part::Bands);
+            self.trace.draw(gl, &frame, display.spectrum_db());
+            self.markers.draw(gl, &frame, markers, Part::Lines);
 
             gl.bind_vertex_array(None);
             gl.active_texture(glow::TEXTURE0);

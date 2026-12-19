@@ -2,6 +2,7 @@
 //! to carry over long distances filled in: the answer to "where should I
 //! be listening" before any number is read.
 
+use crate::theme::GOOD;
 use gtk::glib;
 use gtk::subclass::prelude::*;
 use gtk::{gdk, graphene, prelude::*};
@@ -58,7 +59,7 @@ mod imp {
                 let x_of = |hz: f64| (hz / TOP_HZ).clamp(0.0, 1.0) as f32 * width;
                 let (x0, x1) = (x_of(lo_hz), x_of(hi_hz));
                 snapshot.append_color(
-                    &gdk::RGBA::new(0.20, 0.82, 0.48, 0.85),
+                    &GOOD.alpha(0.85),
                     &graphene::Rect::new(x0, 0.0, (x1 - x0).max(2.0), BAR),
                 );
             }

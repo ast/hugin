@@ -26,6 +26,9 @@ pub struct ActionStatus {
     /// Label of the filter preset in use, or empty.
     pub preset: String,
     pub decay: f64,
+    /// The waterfall's palette by the name the `palette` action takes.
+    pub palette: String,
+    pub peak_hold: bool,
     /// The FFT window by the name the `window` action takes.
     pub window: String,
     pub panel: bool,
@@ -34,15 +37,12 @@ pub struct ActionStatus {
     /// The band strip and the station names are shown.
     pub bands: bool,
     pub labels: bool,
-    /// The engine is asked to look for signals.
-    pub signals: bool,
     pub has_channel: bool,
     pub has_device: bool,
 }
 
 /// Actions that need a channel to act on.
 const NEED_CHANNEL: &[&str] = &[
-    "identify",
     "bookmark-add",
     "bookmark-remove",
     "tune-step",
@@ -57,8 +57,6 @@ const NEED_CHANNEL: &[&str] = &[
 
 /// Actions that need an open receiver.
 const NEED_DEVICE: &[&str] = &[
-    "signal-step",
-    "unknown-step",
     "band-at",
     "band-step",
     "station-step",
@@ -132,13 +130,14 @@ impl Actions {
         set("mode", status.mode.to_variant());
         set("preset", status.preset.to_variant());
         set("decay", status.decay.to_variant());
+        set("palette", status.palette.to_variant());
+        set("peak-hold", status.peak_hold.to_variant());
         set("window", status.window.to_variant());
         set("panel", status.panel.to_variant());
         set("stream", status.streaming.to_variant());
         set("mute", status.muted.to_variant());
         set("bands", status.bands.to_variant());
         set("labels", status.labels.to_variant());
-        set("signals", status.signals.to_variant());
         for (names, enabled) in [
             (NEED_CHANNEL, status.has_channel),
             (NEED_DEVICE, status.has_device),

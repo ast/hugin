@@ -32,7 +32,6 @@ mod proto_error;
 mod receiver_report;
 mod server_hello;
 mod server_msg;
-mod signal;
 mod spectrum_config;
 mod spectrum_frame;
 mod spectrum_source;
@@ -68,7 +67,6 @@ pub use proto_error::ProtoError;
 pub use receiver_report::ReceiverReport;
 pub use server_hello::ServerHello;
 pub use server_msg::ServerMsg;
-pub use signal::Signal;
 pub use spectrum_config::SpectrumConfig;
 pub use spectrum_frame::SpectrumFrame;
 pub use spectrum_source::SpectrumSource;
@@ -86,7 +84,7 @@ pub use worker_stats::WorkerStats;
 pub const MAGIC: [u8; 4] = *b"HUGN";
 
 /// Both sides must use exactly the same version.
-pub const PROTO_VERSION: u16 = 8;
+pub const PROTO_VERSION: u16 = 10;
 
 /// The mDNS service type under which an engine listening on TCP may
 /// announce itself on the local network.

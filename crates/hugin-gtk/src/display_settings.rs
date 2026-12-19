@@ -2,6 +2,7 @@
 //! fixed until the user changes them: a level always sits at the same height
 //! and has the same colour.
 
+use crate::palette::Palette;
 use hugin_proto::SpectrumFrame;
 use serde::{Deserialize, Serialize};
 
@@ -22,6 +23,10 @@ pub struct DisplaySettings {
     /// How fast the trace falls after a signal disappears, in dB per
     /// second; zero shows every row as it is.
     pub decay_db_per_s: f32,
+    /// The colours of the waterfall.
+    pub palette: Palette,
+    /// A second curve keeps the strongest level each frequency has had.
+    pub peak_hold: bool,
 }
 
 impl Default for DisplaySettings {
@@ -33,6 +38,8 @@ impl Default for DisplaySettings {
             waterfall_max_db: -60.0,
             split: 0.3,
             decay_db_per_s: 30.0,
+            palette: Palette::Classic,
+            peak_hold: false,
         }
     }
 }
@@ -224,6 +231,7 @@ mod tests {
             waterfall_max_db: -80.0,
             split: 3.0,
             decay_db_per_s: -1.0,
+            ..DisplaySettings::default()
         }
         .normalized();
         assert_eq!(bad.spectrum_ref_db, -20.0);

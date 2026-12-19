@@ -9,6 +9,8 @@ pub enum ViewAction {
     /// A labelled frequency was clicked: tune to it, in its mode if it
     /// names one.
     Station { freq_hz: f64, mode: Option<String> },
+    /// The band at this frequency in Hz was asked for as a whole.
+    Band(f64),
     /// Tune the channel by `steps` steps of `step_hz`.
     TuneSteps { steps: i32, step_hz: f64 },
     /// Move an edge of the selected channel's passband to this frequency

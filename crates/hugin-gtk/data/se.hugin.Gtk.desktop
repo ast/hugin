@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Hugin
+GenericName=Software Defined Radio
+Comment=Spectrum, waterfall and audio from a Hugin engine
+Exec=hugin-gtk
+Icon=se.hugin.Gtk
+Terminal=false
+Categories=HamRadio;AudioVideo;Audio;
+Keywords=SDR;radio;shortwave;spectrum;waterfall;
+StartupNotify=true

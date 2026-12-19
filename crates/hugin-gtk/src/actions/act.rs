@@ -49,6 +49,12 @@ pub enum Act {
     RangeStep(i32),
     /// Trace decay in dB per second; zero for none.
     Decay(f64),
+    /// The colours of the waterfall: classic, even, grey or amber.
+    Palette(String),
+    /// Keep the strongest level each frequency has had as a second curve.
+    PeakHold(bool),
+    /// Forget the strongest levels kept.
+    PeakClear,
     /// Show or hide the settings panel.
     Panel(bool),
     /// Start or stop the receiver.
@@ -67,15 +73,6 @@ pub enum Act {
     Bands(bool),
     /// Show or hide the names of known frequencies on the display.
     Labels(bool),
-    /// Have the engine look for signals and mark them on the display.
-    Signals(bool),
-    /// Tune to the signal found so many up or down.
-    SignalStep(i32),
-    /// Tune to the signal so many up or down of those the band plan does
-    /// not name.
-    UnknownStep(i32),
-    /// Say what the signal the channel is on may be.
-    Identify,
     /// Go to the band a frequency in Hz is in: tune to its middle and
     /// show the whole of it.
     BandAt(f64),
@@ -96,6 +93,10 @@ pub enum Act {
     Menu,
     /// Give the display the keyboard.
     FocusDisplay,
+    /// Show which keys do what.
+    Shortcuts,
+    /// Show what the program is.
+    About,
     Quit,
 }
 
@@ -294,6 +295,24 @@ pub const ACTIONS: &[ActionSpec] = &[
         "Trace decay in dB per second; 0 for none",
     ),
     spec(
+        "palette",
+        Param::Text,
+        State::Choice,
+        "Colours of the waterfall: classic, even, grey or amber",
+    ),
+    spec(
+        "peak-hold",
+        Param::None,
+        State::Switch,
+        "Keep the strongest level each frequency has had as a second curve",
+    ),
+    spec(
+        "peak-clear",
+        Param::None,
+        State::None,
+        "Forget the strongest levels kept, and keep them anew",
+    ),
+    spec(
         "panel",
         Param::None,
         State::Switch,
@@ -350,30 +369,6 @@ pub const ACTIONS: &[ActionSpec] = &[
         "Show the names of known frequencies on the display",
     ),
     spec(
-        "signals",
-        Param::None,
-        State::Switch,
-        "Look for signals and mark them on the display",
-    ),
-    spec(
-        "signal-step",
-        Param::Int,
-        State::None,
-        "Tune to the signal found so many up or down",
-    ),
-    spec(
-        "unknown-step",
-        Param::Int,
-        State::None,
-        "Tune to the signal so many up or down that the band plan does not name",
-    ),
-    spec(
-        "identify",
-        Param::None,
-        State::None,
-        "Say what the signal the channel is on may be, by the catalogue of sigidwiki.com",
-    ),
-    spec(
         "band-at",
         Param::Float,
         State::None,
@@ -427,6 +422,18 @@ pub const ACTIONS: &[ActionSpec] = &[
         State::None,
         "Give the display the keyboard",
     ),
+    spec(
+        "shortcuts",
+        Param::None,
+        State::None,
+        "Show which keys do what",
+    ),
+    spec(
+        "about",
+        Param::None,
+        State::None,
+        "Show what the program is",
+    ),
     spec("quit", Param::None, State::None, "End the program"),
 ];
 
@@ -476,6 +483,9 @@ impl Act {
             "ref-step" => int().map(Act::RefStep),
             "range-step" => int().map(Act::RangeStep),
             "decay" => float().map(Act::Decay),
+            "palette" => text().map(Act::Palette),
+            "peak-hold" => on().map(Act::PeakHold),
+            "peak-clear" => plain(Act::PeakClear),
             "panel" => on().map(Act::Panel),
             "stream" => on().map(Act::Stream),
             "sample-rate" => float().map(Act::SampleRate),
@@ -487,10 +497,6 @@ impl Act {
             "mute" => on().map(Act::Mute),
             "bands" => on().map(Act::Bands),
             "labels" => on().map(Act::Labels),
-            "signals" => on().map(Act::Signals),
-            "signal-step" => int().map(Act::SignalStep),
-            "unknown-step" => int().map(Act::UnknownStep),
-            "identify" => plain(Act::Identify),
             "band-at" => float().map(Act::BandAt),
             "band-step" => int().map(Act::BandStep),
             "station-step" => int().map(Act::StationStep),
@@ -500,6 +506,8 @@ impl Act {
             "data-update" => plain(Act::DataUpdate),
             "menu" => plain(Act::Menu),
             "focus-display" => plain(Act::FocusDisplay),
+            "shortcuts" => plain(Act::Shortcuts),
+            "about" => plain(Act::About),
             "quit" => plain(Act::Quit),
             _ => None,
         }

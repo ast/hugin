@@ -1,4 +1,4 @@
-use std::f32::consts::PI;
+use std::f64::consts::PI;
 
 /// Window function applied before the FFT.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -16,14 +16,16 @@ pub enum Window {
 
 impl Window {
     pub fn coefficients(self, len: usize) -> Vec<f32> {
-        (0..len).map(|n| self.value(n, len)).collect()
+        (0..len).map(|n| self.value(n, len) as f32).collect()
     }
 
-    fn value(self, n: usize, len: usize) -> f32 {
+    /// Coefficient `n` of `len`, worked out in double precision: rounded to
+    /// `f32` once, by the caller, after whatever it multiplies in.
+    pub(super) fn value(self, n: usize, len: usize) -> f64 {
         if len < 2 {
             return 1.0;
         }
-        let x = 2.0 * PI * n as f32 / (len - 1) as f32;
+        let x = 2.0 * PI * n as f64 / (len - 1) as f64;
         match self {
             Window::Hann => 0.5 * (1.0 - x.cos()),
             Window::Hamming => 0.54 - 0.46 * x.cos(),

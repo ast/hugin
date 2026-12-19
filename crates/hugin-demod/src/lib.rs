@@ -29,3 +29,13 @@ pub fn register(registry: &mut Registry) {
     registry.register_demod(Ssb::LSB, || Box::new(Ssb::lower()));
     registry.register_demod(Cw::INFO, || Box::new(Cw::new()));
 }
+
+/// The mean power of samples, where a carrier at full scale is 1; `None`
+/// of no samples.
+pub(crate) fn mean_power(samples: &[num_complex::Complex32]) -> Option<f32> {
+    if samples.is_empty() {
+        return None;
+    }
+    let sum: f32 = samples.iter().map(|sample| sample.norm_sqr()).sum();
+    Some(sum / samples.len() as f32)
+}

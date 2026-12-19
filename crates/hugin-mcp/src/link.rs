@@ -281,7 +281,7 @@ impl Actor {
                         .is_ok()
                 });
             }
-            ServerMsg::Plugin { .. } | ServerMsg::Signals { .. } | ServerMsg::Time(_) => {}
+            ServerMsg::Plugin { .. } | ServerMsg::Time(_) => {}
         }
     }
 }

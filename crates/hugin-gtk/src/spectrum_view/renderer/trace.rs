@@ -2,11 +2,16 @@ use super::frame::Frame;
 use super::history::{RowMeta, TEX_WIDTH};
 use super::program::{Common, Uniform, allocate, blend_over, link, texture, upload_row};
 use crate::spectrum_view::decay::decay_row;
+use crate::theme::TRACE;
 use glow::HasContext;
 use hugin_proto::SpectrumFrame;
 
-/// Half the width of the trace in pixels, before its one-pixel soft edge.
-const HALF_WIDTH: f32 = 0.2;
+/// The width of the trace, soft edges and all, in pixels of the layers
+/// above. A device pixel of it at each side is the soft edge.
+const WIDTH: f32 = 1.4;
+
+/// How opaque the curve of the strongest levels kept is.
+const HELD_ALPHA: f32 = 0.45;
 
 /// The texture unit the trace's levels are read from.
 const UNIT: u32 = 3;
@@ -22,9 +27,10 @@ uniform vec2 u_view;
 uniform vec2 u_db;
 uniform float u_plot;
 uniform int u_mode;           // 0: the fill under the curve, 1: the curve
-uniform float u_half;         // half the line width in pixels
+uniform float u_scale;        // device pixels to a pixel of the layers above
 
 out float v_across;           // signed distance from the centre of the line
+out float v_half;             // half the line width in pixels, before its soft edge
 out float v_valid;
 
 // Position in pixels (origin bottom left) of the point for bin `k`.
@@ -40,6 +46,8 @@ vec2 point(int k, out float valid) {
 
 void main() {
     vec2 position;
+    float half_width = max(%WIDTH% * u_scale - 1.0, 0.0) * 0.5;
+    v_half = half_width;
     if (u_mode == 1) {
         // Separate quads, one per segment between neighbouring bins, each
         // squared off along its own direction. That keeps the width the
@@ -56,8 +64,8 @@ void main() {
         vec2 across = vec2(-along.y, along.x);
         // Run a little past each end so that neighbouring quads overlap at
         // the joint instead of leaving a notch.
-        vec2 end = far_end ? to + along * u_half : from - along * u_half;
-        float reach = (u_half + 1.0) * side;
+        vec2 end = far_end ? to + along * half_width : from - along * half_width;
+        float reach = (half_width + 1.0) * side;
         position = end + across * reach;
         v_across = reach;
         v_valid = min(valid_from, valid_to);
@@ -77,14 +85,14 @@ void main() {
 
 const FRAGMENT_SHADER: &str = r#"
 uniform int u_mode;
-uniform float u_half;
 uniform vec2 u_size;
 uniform float u_plot;
+uniform vec3 u_color;
+uniform float u_alpha;          // how opaque the curve is
 in float v_across;
+in float v_half;
 in float v_valid;
 out vec4 frag;
-
-const vec3 TRACE = vec3(0.62, 0.88, 1.0);
 
 void main() {
     // Leave gaps where the receiver has no data.
@@ -95,24 +103,27 @@ void main() {
         // height, so neighbouring columns always match; a fade measured
         // from the curve would differ column by column and show as streaks.
         float height = clamp((gl_FragCoord.y - (u_size.y - u_plot)) / u_plot, 0.0, 1.0);
-        frag = vec4(TRACE * 0.75, 0.08 + 0.34 * height);
+        frag = vec4(u_color * 0.75, 0.08 + 0.34 * height);
     } else {
         // Fade out over the last pixel on each side.
-        float coverage = 1.0 - smoothstep(u_half, u_half + 1.0, abs(v_across));
-        frag = vec4(TRACE, coverage);
+        float coverage = 1.0 - smoothstep(v_half, v_half + 1.0, abs(v_across));
+        frag = vec4(u_color, coverage * u_alpha);
     }
 }
 "#;
 
 /// Draws the newest row as a curve over the plot, with a fading fill
 /// under it, and keeps what the curve shows: the row, falling back
-/// gradually where signals have gone.
+/// gradually where signals have gone. If asked to, it also keeps the
+/// strongest level each frequency has had, and draws that as a second,
+/// fainter curve.
 pub struct Trace {
     program: glow::Program,
     common: Common,
     db: Uniform,
     row: Uniform,
     mode: Uniform,
+    alpha: Uniform,
     /// One row: what the trace shows, after decay.
     texture: glow::Texture,
     /// Displayed level per bin of the newest row, in quantised levels.
@@ -124,6 +135,12 @@ pub struct Trace {
     decay_db_per_s: f32,
     /// Scratch for the upload.
     upload: Vec<u8>,
+    /// One row: the strongest level each bin has had, while that is
+    /// kept.
+    held_texture: glow::Texture,
+    /// The strongest level each bin of the newest row's geometry has
+    /// had since it was last cleared; `None` while it is not kept.
+    held: Option<Vec<u8>>,
 }
 
 impl Trace {
@@ -132,31 +149,43 @@ impl Trace {
     pub unsafe fn new(gl: &glow::Context) -> Result<Trace, String> {
         // SAFETY: plain GL calls on the current context.
         unsafe {
-            let program = link(gl, VERTEX_SHADER, FRAGMENT_SHADER)?;
+            let program = link(
+                gl,
+                &VERTEX_SHADER.replace("%WIDTH%", &format!("{WIDTH:?}")),
+                FRAGMENT_SHADER,
+            )?;
             let uniform = |name: &str| gl.get_uniform_location(program, name);
             // What never changes is said once.
             gl.use_program(Some(program));
             gl.uniform_1_i32(uniform("u_trace").as_ref(), UNIT as i32);
-            gl.uniform_1_f32(uniform("u_half").as_ref(), HALF_WIDTH);
+            gl.uniform_3_f32_slice(uniform("u_color").as_ref(), &TRACE.array());
 
-            let texture = texture(gl, glow::NEAREST)?;
-            allocate(
-                gl,
-                glow::R8,
-                (TEX_WIDTH, 1),
-                (glow::RED, glow::UNSIGNED_BYTE, 1),
-            );
+            let row = || {
+                let row = texture(gl, glow::NEAREST)?;
+                allocate(
+                    gl,
+                    glow::R8,
+                    (TEX_WIDTH, 1),
+                    (glow::RED, glow::UNSIGNED_BYTE, 1),
+                );
+                Ok::<_, String>(row)
+            };
+            let texture = row()?;
+            let held_texture = row()?;
             Ok(Trace {
                 program,
                 common: Common::of(gl, program),
                 db: uniform("u_db"),
                 row: uniform("u_row"),
                 mode: uniform("u_mode"),
+                alpha: uniform("u_alpha"),
                 texture,
                 shown: Vec::new(),
                 shown_for: RowMeta::default(),
                 decay_db_per_s: f32::INFINITY,
                 upload: Vec::new(),
+                held_texture,
+                held: None,
             })
         }
     }
@@ -165,6 +194,22 @@ impl Trace {
     /// second; `None` shows every row as it is.
     pub fn set_decay(&mut self, db_per_s: Option<f32>) {
         self.decay_db_per_s = db_per_s.unwrap_or(f32::INFINITY);
+    }
+
+    /// Keeps the strongest level each frequency has had as a second
+    /// curve, or stops doing so. It begins with what comes from now on.
+    pub fn set_peak_hold(&mut self, hold: bool) {
+        if hold != self.held.is_some() {
+            self.held = hold.then(Vec::new);
+        }
+    }
+
+    /// Forgets the strongest levels kept: they are kept anew from the
+    /// next row.
+    pub fn clear_peak(&mut self) {
+        if let Some(held) = self.held.as_mut() {
+            held.clear();
+        }
     }
 
     /// Takes in a new row: the trace rises to it at once and falls back
@@ -178,6 +223,16 @@ impl Trace {
             self.shown.clear();
             self.shown.resize(levels.len(), 0.0);
             self.shown_for = meta;
+            // What was kept was of other frequencies.
+            self.clear_peak();
+        }
+        if let Some(held) = self.held.as_mut() {
+            held.resize(levels.len(), 0);
+            for (held, &level) in held.iter_mut().zip(levels) {
+                *held = (*held).max(level);
+            }
+            // SAFETY: as the caller promises.
+            unsafe { upload_row(gl, self.held_texture, 0, held) };
         }
         let drop_db = self.decay_db_per_s * dur_us as f32 * 1e-6;
         decay_row(&mut self.shown, levels, drop_db / SpectrumFrame::DB_STEP);
@@ -217,6 +272,15 @@ impl Trace {
             gl.scissor(0, frame.height - plot, frame.width, plot);
             blend_over(gl);
             let bins = newest.bins as i32;
+            // Behind it all, fainter, the strongest there has been.
+            if self.held.as_ref().is_some_and(|held| !held.is_empty()) {
+                gl.bind_texture(glow::TEXTURE_2D, Some(self.held_texture));
+                gl.uniform_1_i32(self.mode.as_ref(), 1);
+                gl.uniform_1_f32(self.alpha.as_ref(), HELD_ALPHA);
+                gl.draw_arrays(glow::TRIANGLES, 0, (bins - 1) * 6);
+                gl.bind_texture(glow::TEXTURE_2D, Some(self.texture));
+            }
+            gl.uniform_1_f32(self.alpha.as_ref(), 1.0);
             // The fading fill under the curve, then the curve.
             gl.uniform_1_i32(self.mode.as_ref(), 0);
             gl.draw_arrays(glow::TRIANGLE_STRIP, 0, bins * 2);
@@ -234,6 +298,7 @@ impl Trace {
         unsafe {
             gl.delete_program(self.program);
             gl.delete_texture(self.texture);
+            gl.delete_texture(self.held_texture);
         }
     }
 }

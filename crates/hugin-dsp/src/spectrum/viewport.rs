@@ -88,15 +88,18 @@ impl Viewport {
 
         for (column, range) in self.ranges.iter().enumerate() {
             let Some((start, end)) = *range else { continue };
+            // A column's bins are few enough to stay in the nearest cache,
+            // so a pass per statistic costs only what that statistic does:
+            // a viewer that asks for one does not pay for three.
             let bins = &power[start..end];
             if want_max {
-                self.max[column] = bins.iter().fold(self.max[column], |acc, &p| acc.max(p));
+                self.max[column] = self.max[column].max(highest(bins));
             }
             if want_min {
-                self.min[column] = bins.iter().fold(self.min[column], |acc, &p| acc.min(p));
+                self.min[column] = self.min[column].min(lowest(bins));
             }
             if want_avg {
-                self.sum[column] += bins.iter().map(|&p| p as f64).sum::<f64>();
+                self.sum[column] += total(bins);
             }
             self.count[column] += (end - start) as u32;
         }
@@ -164,9 +167,93 @@ impl Viewport {
     }
 }
 
+/// Values taken side by side by the reductions below: as many as fit the
+/// widest registers in common use, which the compiler then uses.
+///
+/// A single running maximum or sum over floats has to be worked out one
+/// value after the other, each waiting for the one before; `LANES` of them
+/// are independent, and are made into vector code.
+const LANES: usize = 8;
+
+/// The higher of two powers. Not `f32::max`, whose care for NaN costs three
+/// more operations per value: a NaN, which a power never is, is passed over.
+fn higher(a: f32, b: f32) -> f32 {
+    if b > a { b } else { a }
+}
+
+fn lower(a: f32, b: f32) -> f32 {
+    if b < a { b } else { a }
+}
+
+/// The highest of `bins`, zero if there are none.
+fn highest(bins: &[f32]) -> f32 {
+    let mut lanes = [0.0f32; LANES];
+    let (chunks, rest) = bins.as_chunks::<LANES>();
+    for chunk in chunks {
+        for (lane, &p) in lanes.iter_mut().zip(chunk) {
+            *lane = higher(*lane, p);
+        }
+    }
+    lanes.iter().chain(rest).fold(0.0, |acc, &p| higher(acc, p))
+}
+
+/// The lowest of `bins`, infinity if there are none.
+fn lowest(bins: &[f32]) -> f32 {
+    let mut lanes = [f32::INFINITY; LANES];
+    let (chunks, rest) = bins.as_chunks::<LANES>();
+    for chunk in chunks {
+        for (lane, &p) in lanes.iter_mut().zip(chunk) {
+            *lane = lower(*lane, p);
+        }
+    }
+    lanes
+        .iter()
+        .chain(rest)
+        .fold(f32::INFINITY, |acc, &p| lower(acc, p))
+}
+
+/// The sum of `bins`. The lanes are short sums in `f32`, widened only when
+/// put together, which loses nothing a single running sum would have kept.
+fn total(bins: &[f32]) -> f64 {
+    let mut lanes = [0.0f32; LANES];
+    let (chunks, rest) = bins.as_chunks::<LANES>();
+    for chunk in chunks {
+        for (lane, &p) in lanes.iter_mut().zip(chunk) {
+            *lane += p;
+        }
+    }
+    lanes.iter().chain(rest).map(|&p| p as f64).sum()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reducing_in_lanes_gives_what_one_at_a_time_does() {
+        let mut state = 7u32;
+        let mut value = || {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            // Powers over twelve decades, as a row has.
+            10f32.powf((state >> 8) as f32 / (1u32 << 24) as f32 * 12.0 - 12.0)
+        };
+        for len in 0..=70 {
+            let bins: Vec<f32> = (0..len).map(|_| value()).collect();
+            assert_eq!(
+                highest(&bins),
+                bins.iter().fold(0.0f32, |acc, &p| acc.max(p)),
+                "{len}"
+            );
+            assert_eq!(
+                lowest(&bins),
+                bins.iter().fold(f32::INFINITY, |acc, &p| acc.min(p)),
+                "{len}"
+            );
+            let sum = total(&bins);
+            let plain: f64 = bins.iter().map(|&p| p as f64).sum();
+            assert!((sum - plain).abs() <= plain * 1e-6, "{len}: {sum} != {plain}");
+        }
+    }
 
     /// An 8-bin row at 8 kHz around 100 kHz: bins centred on 96..=103 kHz.
     const CENTER: f64 = 100_000.0;

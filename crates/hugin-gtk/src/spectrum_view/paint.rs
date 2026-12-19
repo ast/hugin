@@ -8,7 +8,7 @@
 //! shows changes.
 
 use gtk::prelude::*;
-use gtk::{gdk, graphene, pango};
+use gtk::{gdk, graphene, gsk, pango};
 use std::cell::RefCell;
 use std::collections::HashMap;
 
@@ -37,6 +37,8 @@ impl TextCache {
                 let layout = widget.create_pango_layout(Some(text));
                 let attributes = pango::AttrList::new();
                 attributes.insert(pango::AttrFloat::new_scale(TEXT_SCALE));
+                // Digits of equal width: a number that changes keeps its place.
+                attributes.insert(pango::AttrFontFeatures::new("tnum=1"));
                 layout.set_attributes(Some(&attributes));
                 layout
             })
@@ -67,15 +69,37 @@ impl TextCache {
 }
 
 /// Draws a rectangle of one colour, at least a pixel wide: a line, a
-/// bar, a background.
+/// bar, a background. Its edges are on whole pixels, so that it is as
+/// sharp as it is meant.
 pub fn fill(snapshot: &gtk::Snapshot, x: f64, y: f64, width: f64, height: f64, color: &gdk::RGBA) {
+    let (left, top) = (x.round(), y.round());
+    let bounds = graphene::Rect::new(
+        left as f32,
+        top as f32,
+        ((x + width).round() - left).max(1.0) as f32,
+        ((y + height).round() - top).max(1.0) as f32,
+    );
+    snapshot.append_color(color, &bounds);
+}
+
+/// Draws a rectangle of one colour with rounded corners: what text
+/// stands on.
+pub fn fill_rounded(
+    snapshot: &gtk::Snapshot,
+    (x, y): (f64, f64),
+    (width, height): (f64, f64),
+    radius: f32,
+    color: &gdk::RGBA,
+) {
     let bounds = graphene::Rect::new(
         x.round() as f32,
         y.round() as f32,
-        width.max(1.0) as f32,
-        height as f32,
+        width.round() as f32,
+        height.round() as f32,
     );
+    snapshot.push_rounded_clip(&gsk::RoundedRect::from_rect(bounds, radius));
     snapshot.append_color(color, &bounds);
+    snapshot.pop();
 }
 
 /// Where a note beside the pointer's line begins: to its right, or to its

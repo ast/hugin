@@ -3,6 +3,7 @@
 
 use crate::annotation_settings::AnnotationSettings;
 use crate::display_settings::DisplaySettings;
+use crate::panel_settings::PanelSettings;
 use gtk::glib;
 use hugin_types::Location;
 use serde::{Deserialize, Serialize};
@@ -13,6 +14,8 @@ use std::path::{Path, PathBuf};
 pub struct Settings {
     /// The settings panel is showing.
     pub panel_revealed: bool,
+    /// How wide it is and which of its sections are open.
+    pub panel: PanelSettings,
     /// The levels in `display` have been fitted to a receiver or chosen by
     /// the user. Until then they are fitted to the first signal seen.
     pub levels_chosen: bool,
@@ -26,20 +29,18 @@ pub struct Settings {
     /// Where the receiver is, when that is not what its engine says:
     /// `location = { lat_deg = 57.71, lon_deg = 11.97 }`.
     pub location: Option<Location>,
-    /// Have the engine look for signals, and mark them on the display.
-    pub signals: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
         Settings {
             panel_revealed: true,
+            panel: PanelSettings::default(),
             levels_chosen: false,
             display: DisplaySettings::default(),
             annotations: AnnotationSettings::default(),
             fetch: true,
             location: None,
-            signals: true,
         }
     }
 }
@@ -64,6 +65,7 @@ impl Settings {
         match toml::from_str::<Settings>(&text) {
             Ok(mut settings) => {
                 settings.display = settings.display.normalized();
+                settings.panel = settings.panel.normalized();
                 settings.annotations = settings.annotations.normalized();
                 settings
             }
@@ -94,6 +96,11 @@ mod tests {
         let path = directory.path().join("nested").join("gtk.toml");
         let settings = Settings {
             panel_revealed: false,
+            panel: PanelSettings {
+                width: 400,
+                conditions: false,
+                ..PanelSettings::default()
+            },
             levels_chosen: true,
             display: DisplaySettings {
                 spectrum_ref_db: -35.0,
@@ -102,6 +109,8 @@ mod tests {
                 waterfall_max_db: -60.0,
                 split: 0.45,
                 decay_db_per_s: 0.0,
+                palette: crate::palette::Palette::Amber,
+                peak_hold: true,
             },
             annotations: AnnotationSettings {
                 bands: false,
@@ -110,7 +119,6 @@ mod tests {
             },
             fetch: false,
             location: Location::new(57.71, 11.97),
-            signals: false,
         };
         settings.save(&path).unwrap();
         assert_eq!(Settings::load(&path), settings);

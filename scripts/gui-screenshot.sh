@@ -33,8 +33,6 @@ export XDG_CONFIG_HOME=$runtime/config
 # directory to show from; nothing is fetched either, unless ONLINE is set.
 # SCREEN is the size of the screen, 1280x720 if not given.
 export XDG_CACHE_HOME=${HUGIN_CACHE:-$runtime/cache}
-# The log of signals seen is this run's own.
-export XDG_DATA_HOME=$runtime/data
 unset WAYLAND_DISPLAY DISPLAY SWAYSOCK
 printf 'output HEADLESS-1 mode --custom %s\ndefault_border none\n' "${SCREEN:-1280x720}" > "$runtime/sway.conf"
 

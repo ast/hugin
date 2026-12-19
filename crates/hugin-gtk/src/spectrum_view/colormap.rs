@@ -1,25 +1,25 @@
-/// Waterfall colours from weakest to strongest: black, blue, cyan, yellow,
-/// red, white. Returned as 256 RGB triples.
-pub fn waterfall() -> Vec<u8> {
-    const STOPS: [(f32, [f32; 3]); 6] = [
-        (0.00, [0.00, 0.00, 0.03]),
-        (0.20, [0.02, 0.08, 0.45]),
-        (0.45, [0.00, 0.65, 0.80]),
-        (0.65, [0.95, 0.90, 0.20]),
-        (0.85, [0.90, 0.15, 0.10]),
-        (1.00, [1.00, 1.00, 1.00]),
-    ];
+use crate::palette::Palette;
 
+/// How bright a colour looks, from 0 to 1.
+#[cfg(test)]
+fn luma(color: &[u8]) -> f32 {
+    (0.2126 * color[0] as f32 + 0.7152 * color[1] as f32 + 0.0722 * color[2] as f32) / 255.0
+}
+
+/// The waterfall's colours from weakest to strongest in a palette, as
+/// 256 RGB triples.
+pub fn waterfall(palette: Palette) -> Vec<u8> {
+    let stops = palette.stops();
     let mut out = Vec::with_capacity(256 * 3);
     for i in 0..256 {
         let t = i as f32 / 255.0;
-        let upper = STOPS
+        let upper = stops
             .iter()
             .position(|&(at, _)| at >= t)
-            .unwrap_or(STOPS.len() - 1)
+            .unwrap_or(stops.len() - 1)
             .max(1);
-        let (t0, c0) = STOPS[upper - 1];
-        let (t1, c1) = STOPS[upper];
+        let (t0, c0) = stops[upper - 1];
+        let (t1, c1) = stops[upper];
         let mix = ((t - t0) / (t1 - t0)).clamp(0.0, 1.0);
         for channel in 0..3 {
             let value = c0[channel] + (c1[channel] - c0[channel]) * mix;
@@ -34,13 +34,41 @@ mod tests {
     use super::*;
 
     #[test]
-    fn runs_from_dark_to_white() {
-        let map = waterfall();
-        assert_eq!(map.len(), 768);
-        assert!(map[..3].iter().all(|&c| c < 10));
-        assert_eq!(&map[765..], &[255, 255, 255]);
-        // Brightness never falls much on the way up.
-        let luma = |i: usize| map[i * 3] as i32 + map[i * 3 + 1] as i32 + map[i * 3 + 2] as i32;
-        assert!(luma(255) > luma(128) && luma(128) > luma(0));
+    fn runs_from_dark_to_bright() {
+        for palette in Palette::ALL {
+            let map = waterfall(palette);
+            assert_eq!(map.len(), 768);
+            assert!(luma(&map[..3]) < 0.02, "{palette:?}");
+            assert!(luma(&map[765..]) > 0.9, "{palette:?}");
+            assert!(luma(&map[384..387]) > luma(&map[..3]), "{palette:?}");
+        }
+    }
+
+    #[test]
+    fn all_but_the_classic_grow_brighter_all_the_way() {
+        for palette in [Palette::Even, Palette::Grey, Palette::Amber] {
+            let map = waterfall(palette);
+            let lumas: Vec<f32> = map.chunks(3).map(luma).collect();
+            assert!(
+                lumas.windows(2).all(|pair| pair[1] >= pair[0] - 1e-3),
+                "{palette:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_even_one_is_even() {
+        // Its brightness rises by about as much over every quarter.
+        let map = waterfall(Palette::Even);
+        let at = |index: usize| luma(&map[index * 3..index * 3 + 3]);
+        let steps = [
+            at(64) - at(0),
+            at(128) - at(64),
+            at(192) - at(128),
+            at(255) - at(192),
+        ];
+        for step in steps {
+            assert!((0.15..0.35).contains(&step), "{steps:?}");
+        }
     }
 }

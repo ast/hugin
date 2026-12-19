@@ -62,7 +62,13 @@ mod imp {
             self.parent_constructed();
             let obj = self.obj();
             obj.set_orientation(gtk::Orientation::Vertical);
-            obj.set_spacing(6);
+            obj.set_spacing(crate::theme::GAP);
+            self.run.set_tooltip_text(Some(
+                "Whether the receiver is delivering samples to the engine",
+            ));
+            self.sample_rate.set_tooltip_text(Some(
+                "Samples per second from the receiver: the width of the band it covers",
+            ));
             obj.append(&row("Streaming", &self.run));
             obj.append(&row("Sample rate", &self.sample_rate));
             obj.append(self.params.widget());

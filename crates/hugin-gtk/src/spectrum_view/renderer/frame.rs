@@ -10,6 +10,9 @@ pub struct Frame {
     pub height: i32,
     /// Height of the spectrum plot at the top, in device pixels.
     pub plot_height: f32,
+    /// Device pixels to a pixel of the layers drawn over this: lines are
+    /// made this much wider, to look as wide as theirs.
+    pub scale: f32,
     pub view: View,
     /// Frequencies are handed to the shaders relative to this, because
     /// 32-bit floats cannot hold an absolute radio frequency to the hertz.

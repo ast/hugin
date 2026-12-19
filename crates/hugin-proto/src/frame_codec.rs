@@ -82,6 +82,7 @@ mod tests {
             t: StreamTime(123_456_789),
             flags: MediaHeader::FLAG_DISCONTINUITY,
             kind: MediaKind::Spectrum,
+            level: MediaHeader::NO_LEVEL,
         };
         let payload = Bytes::from_static(&[1, 2, 3, 4, 5]);
         let frame = Frame::Media(header, payload);

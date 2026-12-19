@@ -119,7 +119,12 @@ impl Demodulator for Am {
         self.dc.process(&mut audio[start..]);
     }
 
+    fn level(&self) -> Option<f32> {
+        crate::mean_power(&self.filtered)
+    }
+
     fn reset(&mut self) {
+        self.filtered.clear();
         self.filter.reset();
         self.dc.reset();
     }

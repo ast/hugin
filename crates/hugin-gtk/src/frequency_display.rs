@@ -6,6 +6,7 @@
 //! Like the scales, this widget emits GTK render nodes; nothing is painted
 //! on the CPU.
 
+use crate::theme::{ACCENT, CAUTION, FOCUS, INK};
 use gtk::glib;
 use gtk::subclass::prelude::*;
 use gtk::{gdk, graphene, pango, prelude::*};
@@ -322,20 +323,15 @@ mod imp {
             let warning = self.warning.get();
             let ink = |alpha: f32| {
                 if warning {
-                    gdk::RGBA::new(1.0, 0.72, 0.2, alpha)
+                    CAUTION.alpha(alpha)
                 } else {
-                    gdk::RGBA::new(1.0, 1.0, 1.0, alpha)
+                    INK.alpha(alpha)
                 }
             };
 
             // A number being typed replaces the digits until it is entered.
             if let Some(entry) = self.entry.borrow().as_ref() {
-                self.text(
-                    snapshot,
-                    0.0,
-                    &format!("{entry}▏ MHz"),
-                    &gdk::RGBA::new(1.0, 0.9, 0.5, 1.0),
-                );
+                self.text(snapshot, 0.0, &format!("{entry}▏ MHz"), &ACCENT.alpha(1.0));
                 return;
             }
 
@@ -346,7 +342,7 @@ mod imp {
                     layout.digit_width as f32,
                     height as f32,
                 );
-                snapshot.append_color(&gdk::RGBA::new(1.0, 1.0, 1.0, 0.14), &cell);
+                snapshot.append_color(&INK.alpha(0.14), &cell);
             }
 
             let hz = self.hz.get();
@@ -395,7 +391,7 @@ mod imp {
             if self.obj().has_focus() {
                 let line =
                     graphene::Rect::new(0.0, height as f32 + 1.0, layout.width() as f32, 2.0);
-                snapshot.append_color(&gdk::RGBA::new(0.35, 0.6, 1.0, 0.9), &line);
+                snapshot.append_color(&FOCUS.alpha(0.9), &line);
             }
         }
     }

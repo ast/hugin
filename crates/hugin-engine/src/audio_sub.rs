@@ -106,6 +106,7 @@ impl AudioSub {
                         0
                     },
                     kind: MediaKind::Audio,
+                    level: MediaHeader::level_of(packet.level_dbfs),
                 };
                 match frames.try_send(Frame::Media(header, payload)) {
                     Ok(()) => gap = false,

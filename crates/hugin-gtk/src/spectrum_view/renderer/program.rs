@@ -76,11 +76,13 @@ pub unsafe fn link(
 pub type Uniform = Option<glow::UniformLocation>;
 
 /// The settings every pass takes: the frame's size, the frequencies
-/// across it, the height of the plot, and how levels are stored.
+/// across it, the height of the plot, how many device pixels there are
+/// to a pixel of the layers above, and how levels are stored.
 pub struct Common {
     size: Uniform,
     view: Uniform,
     plot: Uniform,
+    scale: Uniform,
     quant: Uniform,
 }
 
@@ -94,6 +96,7 @@ impl Common {
                 size: gl.get_uniform_location(program, "u_size"),
                 view: gl.get_uniform_location(program, "u_view"),
                 plot: gl.get_uniform_location(program, "u_plot"),
+                scale: gl.get_uniform_location(program, "u_scale"),
                 quant: gl.get_uniform_location(program, "u_quant"),
             }
         }
@@ -114,6 +117,7 @@ impl Common {
                 frame.relative(frame.view.f_hi()),
             );
             gl.uniform_1_f32(self.plot.as_ref(), frame.plot_height);
+            gl.uniform_1_f32(self.scale.as_ref(), frame.scale);
             gl.uniform_2_f32(
                 self.quant.as_ref(),
                 SpectrumFrame::DB_FLOOR,

@@ -1,6 +1,7 @@
 //! The line of text under the display.
 
-use crate::status::Status;
+use crate::status::{Severity, Status};
+use crate::theme::{GAP, MARGIN};
 use gtk::glib;
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
@@ -10,7 +11,11 @@ mod imp {
 
     #[derive(Default)]
     pub struct StatusBar {
-        pub(super) label: gtk::Label,
+        /// Shown with a fault, and only then.
+        pub(super) icon: gtk::Image,
+        pub(super) message: gtk::Label,
+        /// What is not as wanted, at the end of the line.
+        pub(super) cautions: gtk::Label,
     }
 
     #[glib::object_subclass]
@@ -23,16 +28,28 @@ mod imp {
     impl ObjectImpl for StatusBar {
         fn constructed(&self) {
             self.parent_constructed();
-            let label = &self.label;
-            label.set_text("Connecting to the engine…");
-            label.set_xalign(0.0);
-            label.set_hexpand(true);
-            label.set_margin_start(8);
-            label.set_margin_end(8);
-            label.set_margin_top(4);
-            label.set_margin_bottom(4);
-            label.set_ellipsize(gtk::pango::EllipsizeMode::End);
-            self.obj().append(label);
+            let obj = self.obj();
+            obj.set_spacing(GAP);
+            obj.set_margin_start(MARGIN);
+            obj.set_margin_end(MARGIN);
+            obj.set_margin_top(GAP - 2);
+            obj.set_margin_bottom(GAP - 2);
+            obj.add_css_class("status");
+
+            self.icon.set_icon_name(Some("dialog-warning-symbolic"));
+            self.icon.add_css_class("status-fault");
+            self.icon.set_visible(false);
+            self.message.set_text("Connecting to the engine…");
+            self.message.set_xalign(0.0);
+            self.message.set_hexpand(true);
+            self.message.set_ellipsize(gtk::pango::EllipsizeMode::End);
+            self.cautions.set_xalign(1.0);
+            self.cautions
+                .set_ellipsize(gtk::pango::EllipsizeMode::Start);
+            self.cautions.add_css_class("status-caution");
+            obj.append(&self.icon);
+            obj.append(&self.message);
+            obj.append(&self.cautions);
         }
     }
 
@@ -52,7 +69,23 @@ impl StatusBar {
     }
 
     pub fn show(&self, status: &Status) {
-        self.imp().label.set_text(&status.text());
+        let imp = self.imp();
+        let (severity, message) = status.message();
+        imp.message.set_text(&message);
+        // A tooltip has the whole of a line too long for the window.
+        imp.message.set_tooltip_text(Some(&message));
+        imp.icon.set_visible(severity == Severity::Fault);
+        for (class, when) in [
+            ("status-fault", Severity::Fault),
+            ("status-caution", Severity::Caution),
+        ] {
+            if severity == when {
+                imp.message.add_css_class(class);
+            } else {
+                imp.message.remove_css_class(class);
+            }
+        }
+        imp.cautions.set_text(&status.cautions());
     }
 }
 

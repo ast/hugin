@@ -1,5 +1,5 @@
-use crate::{EngineStats, Signal, StateChange, SubInfo, TimeAnchor};
-use hugin_types::{ClientId, PluginEvent, StreamTime};
+use crate::{EngineStats, StateChange, SubInfo, TimeAnchor};
+use hugin_types::{ClientId, PluginEvent};
 use serde::{Deserialize, Serialize};
 
 /// Every control message the engine sends after the handshake.
@@ -30,14 +30,6 @@ pub enum ServerMsg {
     Plugin {
         sub: u32,
         event: PluginEvent,
-    },
-    /// What a signals subscription found in the spectrum from stream time
-    /// `t` on, by frequency. Each report stands alone: a signal no longer
-    /// in it is no longer there.
-    Signals {
-        sub: u32,
-        t: StreamTime,
-        signals: Vec<Signal>,
     },
     /// The answer to `ClientMsg::Stats`.
     Stats {

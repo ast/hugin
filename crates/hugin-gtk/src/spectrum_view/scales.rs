@@ -3,10 +3,11 @@
 
 use super::paint::{TextCache, fill};
 use super::view::View;
-use crate::format::{format_hz, nice_step};
+use crate::format::{format_mhz, nice_step};
+use crate::theme::INK;
 use gtk::glib;
+use gtk::prelude::*;
 use gtk::subclass::prelude::*;
-use gtk::{gdk, prelude::*};
 use std::cell::RefCell;
 
 /// Everything the layer shows. Two equal models look the same.
@@ -17,6 +18,22 @@ pub struct Scales {
     pub db_range: (i32, i32),
     /// Height of the spectrum plot in widget coordinates.
     pub plot_height: f64,
+}
+
+/// What the numbers along the top and down the left side are in.
+const FREQUENCY_UNIT: &str = "MHz";
+const LEVEL_UNIT: &str = "dBFS";
+
+/// Between a grid line or the edge and the text beside it, in pixels.
+const PAD: f64 = 4.0;
+
+/// The least room between two numbers on the frequency scale, in pixels.
+const LABEL_GAP: f64 = 10.0;
+
+/// Whether a number from `left` to `right` has room on a scale `width`
+/// wide where everything before `free_from` is taken.
+fn fits(left: f64, right: f64, free_from: f64, width: f64) -> bool {
+    left >= free_from && right <= width - PAD
 }
 
 /// Distance in dB between level grid lines for a plot `range_db` high.
@@ -53,24 +70,41 @@ mod imp {
             let width = widget.width() as f64;
             let plot_height = scales.plot_height;
 
-            let grid = gdk::RGBA::new(1.0, 1.0, 1.0, 0.10);
-            let frequency_label = gdk::RGBA::new(1.0, 1.0, 1.0, 0.75);
-            let level_label = gdk::RGBA::new(1.0, 1.0, 1.0, 0.55);
+            let grid = INK.alpha(0.10);
+            let frequency_label = INK.alpha(0.75);
+            let level_label = INK.alpha(0.55);
+
+            // The units once, in the corner where the two scales meet;
+            // the numbers along the scales are bare.
+            let (unit_width, line) = self.text.size(&*widget, FREQUENCY_UNIT);
+            self.text
+                .draw(&*widget, snapshot, (PAD, 1.0), FREQUENCY_UNIT, &level_label);
+            self.text.draw(
+                &*widget,
+                snapshot,
+                (PAD, 1.0 + line),
+                LEVEL_UNIT,
+                &level_label,
+            );
 
             // Frequency grid: a round step that gives about eight divisions.
             let step = nice_step(view.span_hz / 8.0);
             let mut freq = (view.f_lo() / step).ceil() * step;
+            // Where the next number may begin: clear of the one before.
+            let mut free_from = PAD + unit_width + LABEL_GAP;
             while freq < view.f_hi() {
                 let x = view.x_of(freq) * width;
                 fill(snapshot, x, 0.0, 1.0, plot_height, &grid);
-                // At the top, clear of the noise floor at the bottom.
-                self.text.draw(
-                    &*widget,
-                    snapshot,
-                    (x + 4.0, 1.0),
-                    &format_hz(freq, step),
-                    &frequency_label,
-                );
+                // At the top, clear of the noise floor at the bottom. A
+                // number there is no room for is left out.
+                let text = format_mhz(freq, step);
+                let left = x + PAD;
+                let right = left + self.text.size(&*widget, &text).0;
+                if fits(left, right, free_from, width) {
+                    self.text
+                        .draw(&*widget, snapshot, (left, 1.0), &text, &frequency_label);
+                    free_from = right + LABEL_GAP;
+                }
                 freq += step;
             }
 
@@ -82,13 +116,13 @@ mod imp {
                 while db > db_min {
                     let y = (db_max - db) / (db_max - db_min) * plot_height;
                     fill(snapshot, 0.0, y, width, 1.0, &grid);
-                    // Below the frequency labels.
-                    if y > 32.0 {
+                    // Above its line, and below the units in the corner.
+                    if y - line > 1.0 + 2.0 * line {
                         self.text.draw(
                             &*widget,
                             snapshot,
-                            (4.0, y - 15.0),
-                            &format!("{db:.0} dBFS"),
+                            (PAD, y - line),
+                            &format!("{db:.0}"),
                             &level_label,
                         );
                     }
@@ -97,7 +131,7 @@ mod imp {
             }
 
             // Edge between plot and waterfall.
-            let edge = gdk::RGBA::new(1.0, 1.0, 1.0, 0.25);
+            let edge = INK.alpha(0.25);
             fill(snapshot, 0.0, plot_height, width, 1.0, &edge);
         }
     }
@@ -131,6 +165,17 @@ impl Default for ScaleOverlay {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_number_without_room_is_left_out() {
+        // Clear of the one before and of the right edge.
+        assert!(fits(100.0, 140.0, 90.0, 800.0));
+        // Would run into the one before.
+        assert!(!fits(100.0, 140.0, 110.0, 800.0));
+        // Would run off the display.
+        assert!(!fits(770.0, 810.0, 90.0, 800.0));
+        assert!(!fits(770.0, 798.0, 90.0, 800.0));
+    }
 
     #[test]
     fn level_grid_follows_the_range() {

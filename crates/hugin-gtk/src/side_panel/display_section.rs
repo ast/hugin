@@ -3,7 +3,10 @@
 
 use super::panel_action::{ActionHandler, PanelAction};
 use crate::display_settings::DisplaySettings;
-use crate::param_group::row;
+use crate::palette::Palette;
+use crate::param_group::{row, row_with_unit};
+use crate::style::legend;
+use crate::theme::GAP;
 use gtk::glib;
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
@@ -43,11 +46,8 @@ fn decay_index(db_per_s: f32) -> u32 {
 
 /// A caption over a group of rows.
 fn caption(text: &str) -> gtk::Label {
-    let label = gtk::Label::new(Some(text));
-    label.set_xalign(0.0);
-    label.set_margin_top(6);
-    label.add_css_class("caption");
-    label.add_css_class("dim-label");
+    let label = legend(text);
+    label.set_margin_top(GAP);
     label
 }
 
@@ -59,6 +59,8 @@ mod imp {
         pub(super) window: gtk::DropDown,
         pub(super) rows_per_s: gtk::SpinButton,
         pub(super) decay: gtk::DropDown,
+        pub(super) peak_hold: gtk::Switch,
+        pub(super) palette: gtk::DropDown,
         pub(super) reference: gtk::SpinButton,
         pub(super) range: gtk::SpinButton,
         pub(super) waterfall_min: gtk::SpinButton,
@@ -87,6 +89,8 @@ mod imp {
                 window: gtk::DropDown::from_strings(&WINDOWS.map(|(label, _)| label)),
                 rows_per_s: gtk::SpinButton::with_range(1.0, 60.0, 1.0),
                 decay: gtk::DropDown::from_strings(&DECAYS.map(|(label, _)| label)),
+                peak_hold: gtk::Switch::new(),
+                palette: gtk::DropDown::from_strings(&Palette::ALL.map(Palette::label)),
                 reference: gtk::SpinButton::with_range(D::REF_DB.0 as f64, D::REF_DB.1 as f64, 5.0),
                 range: gtk::SpinButton::with_range(
                     D::RANGE_DB.0 as f64,
@@ -131,7 +135,7 @@ mod imp {
             self.parent_constructed();
             let obj = self.obj();
             obj.set_orientation(gtk::Orientation::Vertical);
-            obj.set_spacing(6);
+            obj.set_spacing(GAP);
 
             self.fft.set_tooltip_text(Some(
                 "FFT length: longer shows finer frequency detail but blurs short signals in time",
@@ -156,7 +160,6 @@ mod imp {
             self.waterfall_max
                 .set_tooltip_text(Some("Level drawn in the brightest waterfall colour"));
             self.split.set_draw_value(false);
-            self.split.set_width_request(130);
             self.split.set_tooltip_text(Some(
                 "Share of the display taken by the spectrum plot. Also set by dragging the line \
                  between plot and waterfall.",
@@ -169,22 +172,32 @@ mod imp {
             ));
             self.fit.set_hexpand(true);
             self.reset.set_hexpand(true);
-            let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-            buttons.set_margin_top(4);
+            let buttons = gtk::Box::new(gtk::Orientation::Horizontal, GAP);
+            buttons.set_margin_top(GAP);
             buttons.append(&self.fit);
             buttons.append(&self.reset);
 
             obj.append(&row("FFT length", &self.fft));
             obj.append(&row("Window", &self.window));
             obj.append(&row("Rows per second", &self.rows_per_s));
-            obj.append(&caption("SPECTRUM"));
-            obj.append(&row("Reference level (dBFS)", &self.reference));
-            obj.append(&row("Range (dB)", &self.range));
+            obj.append(&caption("Spectrum"));
+            obj.append(&row_with_unit(
+                "Reference level",
+                Some("dBFS"),
+                &self.reference,
+            ));
+            obj.append(&row_with_unit("Range", Some("dB"), &self.range));
             obj.append(&row("Trace decay", &self.decay));
-            obj.append(&caption("WATERFALL"));
-            obj.append(&row("Weakest (dBFS)", &self.waterfall_min));
-            obj.append(&row("Strongest (dBFS)", &self.waterfall_max));
-            obj.append(&caption("LAYOUT"));
+            obj.append(&row("Peak hold", &self.peak_hold));
+            obj.append(&caption("Waterfall"));
+            obj.append(&row_with_unit("Weakest", Some("dBFS"), &self.waterfall_min));
+            obj.append(&row_with_unit(
+                "Strongest",
+                Some("dBFS"),
+                &self.waterfall_max,
+            ));
+            obj.append(&row("Colours", &self.palette));
+            obj.append(&caption("Layout"));
             obj.append(&row("Spectrum height", &self.split));
             obj.append(&buttons);
 
@@ -250,6 +263,19 @@ mod imp {
             }
             let decay_changed = changed.clone();
             self.decay.connect_selected_notify(move |_| decay_changed());
+            let palette_changed = changed.clone();
+            self.palette
+                .connect_selected_notify(move |_| palette_changed());
+            let hold_changed = changed.clone();
+            self.peak_hold
+                .connect_active_notify(move |_| hold_changed());
+            self.peak_hold.set_tooltip_text(Some(
+                "A second, fainter curve keeps the strongest level each frequency has had. \
+                 It starts afresh when the view is moved or zoomed.",
+            ));
+            self.palette.set_tooltip_text(Some(
+                "The colours the waterfall runs through, weakest to strongest",
+            ));
             self.split.connect_value_changed(move |_| changed());
 
             self.fit.connect_clicked(glib::clone!(
@@ -325,6 +351,11 @@ mod imp {
                     }
                     _ => shown.decay_db_per_s,
                 },
+                palette: Palette::ALL
+                    .get(self.palette.selected() as usize)
+                    .copied()
+                    .unwrap_or(shown.palette),
+                peak_hold: self.peak_hold.is_active(),
             };
             // Raising the weakest waterfall level past the strongest pushes
             // the strongest up, and the other way round.
@@ -387,6 +418,11 @@ impl DisplaySection {
         imp.waterfall_max.set_value(display.waterfall_max_db as f64);
         imp.split.set_value(display.split * 100.0);
         imp.decay.set_selected(decay_index(display.decay_db_per_s));
+        imp.peak_hold.set_active(display.peak_hold);
+        let palette = Palette::ALL
+            .iter()
+            .position(|palette| *palette == display.palette);
+        imp.palette.set_selected(palette.unwrap_or(0) as u32);
         imp.syncing.set(was);
     }
 }

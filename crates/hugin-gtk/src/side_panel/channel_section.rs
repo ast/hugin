@@ -49,10 +49,9 @@ mod imp {
             self.parent_constructed();
             let obj = self.obj();
             obj.set_orientation(gtk::Orientation::Vertical);
-            obj.set_spacing(6);
+            obj.set_spacing(crate::theme::GAP);
             self.presets.add_css_class("linked");
             self.presets.set_homogeneous(true);
-            self.presets.set_margin_bottom(4);
             self.presets.set_visible(false);
             obj.append(&self.presets);
             obj.append(self.params.widget());
@@ -118,7 +117,7 @@ impl ChannelSection {
         let mut buttons: Vec<gtk::ToggleButton> = Vec::new();
         for (index, label) in labels.iter().enumerate() {
             let button = gtk::ToggleButton::with_label(label);
-            button.set_tooltip_text(Some("Filter width"));
+            button.set_tooltip_text(Some(&format!("Filter preset {label}")));
             // One of a group: a click on the one in use leaves it in use.
             button.set_group(buttons.first());
             button.connect_toggled(glib::clone!(
