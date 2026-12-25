@@ -1,5 +1,5 @@
 use crate::quic_config::{quic, transport};
-use crate::{Identity, NetError, Peer, ServerConn, tls};
+use crate::{Identity, NetError, Peer, QuicCloser, ServerConn, tls};
 use quinn::crypto::rustls::QuicServerConfig;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -28,6 +28,14 @@ impl QuicListener {
 
     pub fn local_addr(&self) -> SocketAddr {
         self.local_addr
+    }
+
+    /// A handle for closing the listener and its connections in an
+    /// orderly way, when the engine stops.
+    pub fn closer(&self) -> QuicCloser {
+        QuicCloser {
+            endpoint: self.endpoint.clone(),
+        }
     }
 
     /// The next client whose handshake succeeds. `None` when the listener

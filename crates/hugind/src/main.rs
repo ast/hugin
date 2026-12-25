@@ -89,6 +89,7 @@ async fn run(args: Args) -> Result<()> {
     let engine = Engine::start(drivers(), hugin_plugins::registry());
     let mut socket_files: Vec<PathBuf> = Vec::new();
     let mut quic_ports: Vec<u16> = Vec::new();
+    let mut quic_closers = Vec::new();
     // Who this engine is to clients on other machines. Made when first
     // needed, and then kept: clients remember it.
     let mut identity: Option<Identity> = None;
@@ -123,6 +124,7 @@ async fn run(args: Args) -> Result<()> {
                 let listener = QuicListener::bind(bind, identity)?;
                 let local = listener.local_addr();
                 quic_ports.push(local.port());
+                quic_closers.push(listener.closer());
                 reachable_from_outside |= !local.ip().is_loopback();
                 tokio::spawn(serve_quic(listener, engine.handle()));
             }
@@ -184,6 +186,11 @@ async fn run(args: Args) -> Result<()> {
         } => failed = true,
     }
     info!("shutting down");
+    // Clients on other machines are told, so that they know at once and
+    // can begin to look for the engine again.
+    for closer in &quic_closers {
+        closer.close("the engine is shutting down").await;
+    }
 
     for path in socket_files {
         let _ = std::fs::remove_file(path);

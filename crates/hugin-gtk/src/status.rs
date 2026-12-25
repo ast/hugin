@@ -15,6 +15,9 @@ pub struct ReceiverStatus {
 pub struct Status {
     /// A problem that stops the program from working.
     pub fault: String,
+    /// Why the engine is being waited for, when it is: it has not
+    /// answered yet, or it was lost. Passes by itself.
+    pub waiting: String,
     /// The engine's refusal of the last command.
     pub refusal: String,
     pub receiver: Option<ReceiverStatus>,
@@ -29,6 +32,9 @@ pub struct Status {
     /// Times the sound has broken up, if it did so lately.
     pub audio_dropouts: u64,
 }
+
+/// Said after why the engine is waited for.
+const TRYING: &str = "Trying again…";
 
 /// How much what the status line says matters.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,6 +53,9 @@ impl Status {
     pub fn message(&self) -> (Severity, String) {
         if !self.fault.is_empty() {
             return (Severity::Fault, self.fault.clone());
+        }
+        if !self.waiting.is_empty() {
+            return (Severity::Caution, format!("{}. {TRYING}", self.waiting));
         }
         if !self.refusal.is_empty() {
             return (
@@ -87,6 +96,20 @@ impl Status {
             return Some(NoticeText {
                 title: title.to_string(),
                 detail: detail.to_string(),
+            });
+        }
+        if !self.waiting.is_empty() {
+            let (title, detail) = self
+                .waiting
+                .split_once(": ")
+                .unwrap_or((self.waiting.as_str(), ""));
+            return Some(NoticeText {
+                title: title.to_string(),
+                detail: if detail.is_empty() {
+                    TRYING.to_string()
+                } else {
+                    format!("{detail}. {TRYING}")
+                },
             });
         }
         if self.receiver.is_none() {
@@ -191,5 +214,29 @@ mod tests {
         // Without a receiver there is nothing to show, and that is said.
         let idle = Status::default();
         assert_eq!(idle.notice().unwrap().title, "No receiver is open");
+    }
+
+    #[test]
+    fn a_lost_engine_is_waited_for_and_is_no_fault() {
+        let status = Status {
+            waiting: "Lost the engine: timed out".into(),
+            ..Status::default()
+        };
+        assert_eq!(
+            status.message(),
+            (
+                Severity::Caution,
+                "Lost the engine: timed out. Trying again…".to_string()
+            )
+        );
+        let notice = status.notice().unwrap();
+        assert_eq!(notice.title, "Lost the engine");
+        assert_eq!(notice.detail, "timed out. Trying again…");
+        // A fault, which no waiting mends, is said instead.
+        let status = Status {
+            fault: "Not connected to the engine: its key has changed".into(),
+            ..status
+        };
+        assert_eq!(status.message().0, Severity::Fault);
     }
 }

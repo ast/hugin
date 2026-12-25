@@ -1,10 +1,11 @@
 //! The connection to the engine, on a thread of its own so that the GTK main
 //! loop never waits for the network.
 
-use hugin_client::{AudioDecoder, AudioSink, Client, ServerEvent};
+use hugin_client::{AudioDecoder, AudioSink, NetConfig, Reconnect, ServerEvent};
 use hugin_proto::{
     AudioCodec, ClientMsg, Endpoint, MediaHeader, MediaKind, ServerMsg, SpectrumFrame, Welcome,
 };
+use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 
 /// Subscription id of the main spectrum display.
@@ -22,7 +23,14 @@ pub enum UiEvent {
     /// The level of the signal listened to, in dBFS: the strongest of
     /// the last tenth of a second.
     Level(f32),
-    /// The connection is gone; the text says why.
+    /// The engine is not there, and is being tried again; the text says
+    /// why. `lost` when it was there before.
+    Waiting {
+        lost: bool,
+        reason: String,
+    },
+    /// There is no connection and trying again will not give one; the
+    /// text says why.
     Disconnected(String),
 }
 
@@ -31,6 +39,10 @@ pub enum UiEvent {
 /// so that the network thread, which also plays the audio, never waits for
 /// the interface.
 const UI_BACKLOG: usize = 64;
+
+/// A connection that held this long was one: the next attempt after it
+/// is made at once.
+const HELD: Duration = Duration::from_secs(5);
 
 /// Audio packets to a level told to the interface: a tenth of a second.
 const LEVEL_EVERY: u32 = 5;
@@ -73,73 +85,111 @@ pub fn spawn(
                 let mut level: Option<f32> = None;
                 let mut level_packets = 0;
 
-                let (mut client, welcome) = Client::connect(&endpoint, "hugin-gtk")
-                    .await
-                    .map_err(|err| err.to_string())?;
-                let _ = to_ui.try_send(UiEvent::Connected(Box::new(welcome)));
-
+                let mut reconnect = Reconnect::new(endpoint, "hugin-gtk", NetConfig::for_user());
+                let mut met = false;
                 loop {
-                    tokio::select! {
-                        msg = outgoing.recv() => match msg {
-                            Some(msg) => client.send(&msg).await.map_err(|err| err.to_string())?,
-                            // The interface is gone.
-                            None => return Ok(()),
-                        },
-                        event = client.recv() => match event.map_err(|err| err.to_string())? {
-                            None => return Err("the engine closed the connection".to_string()),
-                            Some(ServerEvent::Msg(msg)) => {
-                                // A new audio stream owes nothing to
-                                // the one before it.
-                                if let ServerMsg::SubResult { sub: AUDIO_SUB, .. } = &msg
-                                    && let Some((decoder, _)) = audio.as_mut()
-                                {
-                                    decoder.reset();
-                                }
-                                // Control messages are never dropped, and
-                                // never waited for: an error means the
-                                // interface is gone.
-                                if to_ui.try_send(UiEvent::Msg(msg)).is_err() {
+                    // What the interface asked of an engine that is not
+                    // there is not kept for the one that answers.
+                    while outgoing.try_recv().is_ok() {}
+                    let attempt = {
+                        let connecting = reconnect.connect(|err, _| {
+                            let _ = to_ui.try_send(UiEvent::Waiting {
+                                lost: met,
+                                reason: err.to_string(),
+                            });
+                        });
+                        tokio::pin!(connecting);
+                        loop {
+                            tokio::select! {
+                                attempt = &mut connecting => break attempt,
+                                msg = outgoing.recv() => if msg.is_none() {
                                     return Ok(());
-                                }
+                                },
                             }
-                            Some(ServerEvent::Media(header, payload)) => match header.kind {
-                                MediaKind::Spectrum => {
-                                    // A busy interface skips frames
-                                    // rather than fall behind.
-                                    if to_ui.len() < UI_BACKLOG
-                                        && let Ok(frame) = SpectrumFrame::decode(payload)
-                                    {
-                                        let _ = to_ui.try_send(UiEvent::Spectrum(header, frame));
-                                    }
-                                }
-                                MediaKind::Audio => {
-                                    if header.sub == AUDIO_SUB {
-                                        if let Some(dbfs) = header.level_dbfs() {
-                                            level = Some(level.map_or(dbfs, |level| level.max(dbfs)));
-                                        }
-                                        level_packets += 1;
-                                        if level_packets >= LEVEL_EVERY {
-                                            level_packets = 0;
-                                            if let Some(dbfs) = level.take()
-                                                && to_ui.len() < UI_BACKLOG
-                                            {
-                                                let _ = to_ui.try_send(UiEvent::Level(dbfs));
-                                            }
-                                        }
-                                    }
-                                    if header.sub == AUDIO_SUB
-                                        && let Some((decoder, sink)) = audio.as_mut()
-                                    {
-                                        if header.flags & MediaHeader::FLAG_DISCONTINUITY != 0 {
+                        }
+                    };
+                    // An error here is one that trying again does not mend.
+                    let (mut client, welcome) = attempt.map_err(|err| err.to_string())?;
+                    met = true;
+                    if let Some((decoder, _)) = audio.as_mut() {
+                        decoder.reset();
+                    }
+                    let _ = to_ui.try_send(UiEvent::Connected(Box::new(welcome)));
+                    let since = Instant::now();
+
+                    // `Ok` when the interface is gone, else why the
+                    // engine was lost.
+                    let ended: Result<(), String> = async {
+                        loop {
+                            tokio::select! {
+                                msg = outgoing.recv() => match msg {
+                                    Some(msg) => client.send(&msg).await.map_err(|err| err.to_string())?,
+                                    // The interface is gone.
+                                    None => return Ok(()),
+                                },
+                                event = client.recv() => match event.map_err(|err| err.to_string())? {
+                                    None => return Err("it closed the connection".to_string()),
+                                    Some(ServerEvent::Msg(msg)) => {
+                                        // A new audio stream owes nothing to
+                                        // the one before it.
+                                        if let ServerMsg::SubResult { sub: AUDIO_SUB, .. } = &msg
+                                            && let Some((decoder, _)) = audio.as_mut()
+                                        {
                                             decoder.reset();
                                         }
-                                        samples.clear();
-                                        decoder.decode(&payload, &mut samples);
-                                        sink.push(&samples);
+                                        // Control messages are never dropped, and
+                                        // never waited for: an error means the
+                                        // interface is gone.
+                                        if to_ui.try_send(UiEvent::Msg(msg)).is_err() {
+                                            return Ok(());
+                                        }
                                     }
-                                }
-                            },
-                        },
+                                    Some(ServerEvent::Media(header, payload)) => match header.kind {
+                                        MediaKind::Spectrum => {
+                                            // A busy interface skips frames
+                                            // rather than fall behind.
+                                            if to_ui.len() < UI_BACKLOG
+                                                && let Ok(frame) = SpectrumFrame::decode(payload)
+                                            {
+                                                let _ = to_ui.try_send(UiEvent::Spectrum(header, frame));
+                                            }
+                                        }
+                                        MediaKind::Audio => {
+                                            if header.sub == AUDIO_SUB {
+                                                if let Some(dbfs) = header.level_dbfs() {
+                                                    level = Some(level.map_or(dbfs, |level| level.max(dbfs)));
+                                                }
+                                                level_packets += 1;
+                                                if level_packets >= LEVEL_EVERY {
+                                                    level_packets = 0;
+                                                    if let Some(dbfs) = level.take()
+                                                        && to_ui.len() < UI_BACKLOG
+                                                    {
+                                                        let _ = to_ui.try_send(UiEvent::Level(dbfs));
+                                                    }
+                                                }
+                                            }
+                                            if header.sub == AUDIO_SUB
+                                                && let Some((decoder, sink)) = audio.as_mut()
+                                            {
+                                                if header.flags & MediaHeader::FLAG_DISCONTINUITY != 0 {
+                                                    decoder.reset();
+                                                }
+                                                samples.clear();
+                                                decoder.decode(&payload, &mut samples);
+                                                sink.push(&samples);
+                                            }
+                                        }
+                                    },
+                                },
+                            }
+                        }
+                    }
+                    .await;
+                    let Err(reason) = ended else { return Ok(()) };
+                    let _ = to_ui.try_send(UiEvent::Waiting { lost: true, reason });
+                    if since.elapsed() < HELD {
+                        tokio::time::sleep(reconnect.next_delay()).await;
                     }
                 }
             });

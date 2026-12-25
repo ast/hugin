@@ -330,6 +330,9 @@ impl Window {
                     .connected(*welcome, self.args.mode.as_deref(), self.args.tune);
                 self.top_bar.set_modes(&self.session.demods());
                 self.refresh();
+                // Asked for anew on every connection: a subscription
+                // ends with the connection it was made on.
+                self.subscribe_spectrum();
             }
             UiEvent::Msg(msg) => {
                 let about_spectrum = self.session.handle(msg);
@@ -346,6 +349,15 @@ impl Window {
                 }
             }
             UiEvent::Level(dbfs) => self.top_bar.show_level(Some(dbfs)),
+            UiEvent::Waiting { lost, reason } => {
+                self.top_bar.show_level(None);
+                if lost {
+                    self.session.lost(reason);
+                } else {
+                    self.session.waiting(format!("No engine yet: {reason}"));
+                }
+                self.refresh();
+            }
             UiEvent::Disconnected(reason) => {
                 self.top_bar.show_level(None);
                 self.session

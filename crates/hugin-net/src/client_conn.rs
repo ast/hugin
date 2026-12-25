@@ -28,6 +28,8 @@ pub struct ClientConn {
     control: FramedWrite<BoxedWrite, FrameCodec>,
     incoming: mpsc::Receiver<Result<Frame, NetError>>,
     link: Link,
+    /// The end has been reported.
+    ended: bool,
     readers: Vec<JoinHandle<()>>,
     /// Kept so that closing has an endpoint to be sent from.
     _endpoint: Option<quinn::Endpoint>,
@@ -54,6 +56,7 @@ impl ClientConn {
             control: FramedWrite::new(write, FrameCodec::new()),
             incoming,
             link: Link::local(),
+            ended: false,
             readers,
             _endpoint: None,
         })
@@ -134,6 +137,7 @@ impl ClientConn {
             control: FramedWrite::new(Box::new(write), FrameCodec::new()),
             incoming,
             link: Link::quic(connection),
+            ended: false,
             readers,
             _endpoint: Some(endpoint),
         };
@@ -145,10 +149,25 @@ impl ClientConn {
         Ok(self.control.send(frame.clone()).await?)
     }
 
-    /// The next frame from the engine, whatever lane it came on. `None`
-    /// when the connection has ended.
+    /// The next frame from the engine, whatever lane it came on. When the
+    /// connection ends, why it did comes as a last error where that is
+    /// known, and then `None`.
     pub async fn recv(&mut self) -> Option<Result<Frame, NetError>> {
-        self.incoming.recv().await
+        if self.ended {
+            return None;
+        }
+        match self.incoming.recv().await {
+            Some(Ok(frame)) => Some(Ok(frame)),
+            end => {
+                self.ended = true;
+                // What a stream says of its end is the transport's; what
+                // the connection says is why.
+                match self.link.close_reason() {
+                    Some(why) => Some(Err(NetError::Closed(why))),
+                    None => end,
+                }
+            }
+        }
     }
 
     pub fn link(&self) -> &Link {

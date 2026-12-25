@@ -243,3 +243,25 @@ async fn closing_one_end_ends_the_other() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn an_engine_that_shuts_down_tells_its_clients_at_once() {
+    let mut pair = pair(Transport::Quic).await;
+    let closer = pair._listener.as_ref().unwrap().closer();
+    let started = std::time::Instant::now();
+    closer.close("engine stopped").await;
+    // Told, not left to find out by hearing nothing for eight seconds.
+    let end = within(pair.client.recv()).await;
+    // And told why, in the engine's words.
+    let Some(Err(NetError::Closed(why))) = end else {
+        panic!("{:?}", end.map(|end| end.map(|_| ())));
+    };
+    assert!(why.contains("engine stopped"), "{why}");
+    assert!(within(pair.client.recv()).await.is_none());
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        started.elapsed()
+    );
+    drop(pair.lanes);
+}

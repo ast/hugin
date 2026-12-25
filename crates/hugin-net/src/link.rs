@@ -30,6 +30,29 @@ impl Link {
         })
     }
 
+    /// Why the connection ended, in words for the user, once it has.
+    /// `None` while it is up, and for a connection on this machine, where
+    /// the stream's own end says all there is to say.
+    pub fn close_reason(&self) -> Option<String> {
+        use quinn::ConnectionError::{ApplicationClosed, LocallyClosed, TimedOut};
+        Some(match self.quic.as_ref()?.close_reason()? {
+            ApplicationClosed(close) => {
+                let said = String::from_utf8_lossy(&close.reason);
+                if said.is_empty() {
+                    "the other end closed the connection".to_string()
+                } else {
+                    said.into_owned()
+                }
+            }
+            TimedOut => format!(
+                "nothing heard from the other end for {} seconds",
+                crate::IDLE_TIMEOUT.as_secs()
+            ),
+            LocallyClosed => "closed from this end".to_string(),
+            other => other.to_string(),
+        })
+    }
+
     /// Ends the connection at once, telling the other end why.
     pub fn close(&self, reason: &str) {
         if let Some(connection) = &self.quic {

@@ -51,6 +51,10 @@ pub struct Session {
     /// A problem that stops the program from working; shown until it is
     /// restarted.
     fault: RefCell<String>,
+    /// Why the engine is being waited for; empty when it is there.
+    waiting: RefCell<String>,
+    /// The engine has been connected to before: what follows is a return.
+    met: Cell<bool>,
     /// The engine's refusal of the last command, until one succeeds.
     refusal: RefCell<String>,
     /// What was changed in the mirror ahead of the engine's answer, oldest
@@ -88,6 +92,8 @@ impl Session {
             audio_dropouts: Cell::new(0),
             quiet_checks: Cell::new(DROPOUTS_SHOWN_FOR),
             fault: RefCell::new(String::new()),
+            waiting: RefCell::new(String::new()),
+            met: Cell::new(false),
             refusal: RefCell::new(String::new()),
             pending: RefCell::new(Vec::new()),
         }
@@ -395,6 +401,22 @@ impl Session {
         *self.fault.borrow_mut() = fault;
     }
 
+    /// The engine is not there and is being tried again; `why` says what
+    /// is known. Nothing the engine was asked for holds any longer: the
+    /// next connection begins from its own snapshot.
+    pub fn waiting(&self, why: String) {
+        *self.waiting.borrow_mut() = why;
+        self.spectrum_subscribed.set(false);
+        self.creating.set(false);
+        self.pending.borrow_mut().clear();
+        self.refusal.borrow_mut().clear();
+    }
+
+    /// The connection to the engine ended, and it is being tried again.
+    pub fn lost(&self, reason: String) {
+        self.waiting(format!("Lost the engine: {reason}"));
+    }
+
     /// Asks the engine for the spectrum the display wants.
     pub fn subscribe_spectrum(&self, request: SpectrumRequest) {
         let spec = StreamSpec::Spectrum {
@@ -511,9 +533,28 @@ impl Session {
 
     /// Takes in the engine's greeting. `mode` and `tune` are what the
     /// command line asked for: a demodulator by name and a frequency in Hz.
+    ///
+    /// When the engine comes back after having been lost, the window goes
+    /// on with the channel and the mode it had; the command line is not
+    /// carried out a second time.
     pub fn connected(&self, welcome: Welcome, mode: Option<&str>, tune: Option<f64>) {
+        let returning = self.met.replace(true);
+        self.waiting.borrow_mut().clear();
         *self.state.borrow_mut() = welcome.snapshot;
         *self.demods.borrow_mut() = welcome.demods;
+
+        if returning {
+            // The channel listened to, if the engine still has it, is
+            // listened to again: subscriptions ended with the connection.
+            match self.channel().map(|channel| channel.id) {
+                Some(id) => self.select(id),
+                None => {
+                    self.selected.set(None);
+                    self.reconcile_selection();
+                }
+            }
+            return;
+        }
 
         let chosen = {
             let demods = self.demods.borrow();
@@ -609,6 +650,7 @@ impl Session {
         let state = self.state.borrow();
         Status {
             fault: self.fault.borrow().clone(),
+            waiting: self.waiting.borrow().clone(),
             refusal: self.refusal.borrow().clone(),
             receiver: state.device.as_ref().map(|device| ReceiverStatus {
                 label: device.label.clone(),
@@ -780,5 +822,57 @@ mod tests {
         // With nothing of its own outstanding, the engine's word is taken.
         echo(&session, 7_050_000.0);
         assert_eq!(freq(&session), 7_050_000.0);
+    }
+
+    fn welcome_with(channel: ChannelState) -> Welcome {
+        let mut snapshot = EngineState::default();
+        snapshot.channels.push(channel);
+        Welcome {
+            client_id: hugin_types::ClientId(1),
+            engine_version: String::new(),
+            revision: 0,
+            snapshot,
+            demods: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn an_engine_that_comes_back_is_taken_up_where_it_was_left() {
+        let (session, mut sent) = session();
+        session.connected(welcome_with(channel_at(7_100_000.0)), None, None);
+        session.subscribe_spectrum(SpectrumRequest {
+            f_lo: 7.0e6,
+            f_hi: 7.2e6,
+            bins: 100,
+        });
+        assert!(matches!(sent.try_recv(), Ok(ClientMsg::Subscribe { .. })));
+        session.tune(7_150_000.0);
+        let _ = sent_req(&mut sent);
+
+        session.lost("timed out".into());
+        assert_eq!(session.status().waiting, "Lost the engine: timed out");
+        assert!(session.status().fault.is_empty());
+
+        // The engine is back, where another client has moved the channel
+        // meanwhile. What the command line once asked for is not done
+        // again, and what waited for an answer is forgotten.
+        session.connected(
+            welcome_with(channel_at(7_180_000.0)),
+            Some("am"),
+            Some(7_000_000.0),
+        );
+        assert_eq!(session.status().waiting, "");
+        assert_eq!(freq(&session), 7_180_000.0);
+        assert!(sent.try_recv().is_err(), "something was sent on return");
+        answer(&session, 1, Err("too late".into()));
+        assert_eq!(freq(&session), 7_180_000.0);
+        // The spectrum is asked for anew, not as a change to one the
+        // engine no longer knows.
+        session.subscribe_spectrum(SpectrumRequest {
+            f_lo: 7.0e6,
+            f_hi: 7.2e6,
+            bins: 100,
+        });
+        assert!(matches!(sent.try_recv(), Ok(ClientMsg::Subscribe { .. })));
     }
 }

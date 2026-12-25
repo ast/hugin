@@ -37,7 +37,7 @@ pub enum NetError {
     Connect { addr: String, reason: String },
     #[error("gave up waiting for {0}")]
     Timeout(&'static str),
-    #[error("the connection ended: {0}")]
+    #[error("{0}")]
     Closed(String),
     #[error("could not set up encryption: {0}")]
     Tls(String),

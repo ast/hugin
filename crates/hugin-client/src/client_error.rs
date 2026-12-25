@@ -33,3 +33,23 @@ pub enum ClientError {
     #[error("the engine closed the connection")]
     Closed,
 }
+
+impl ClientError {
+    /// True when trying again would only meet the same answer: the engine
+    /// speaks another version of the protocol, shows another key than it
+    /// did, or will not have this client. Anything else may pass.
+    pub fn is_final(&self) -> bool {
+        use hugin_net::NetError;
+        matches!(
+            self,
+            ClientError::EngineKeyChanged { .. }
+                | ClientError::Rejected(_)
+                | ClientError::Proto(ProtoError::VersionMismatch { .. } | ProtoError::BadMagic(_))
+                | ClientError::Net(
+                    NetError::Proto(ProtoError::VersionMismatch { .. } | ProtoError::BadMagic(_))
+                        | NetError::BadIdentity { .. }
+                        | NetError::BadKnownEngines { .. }
+                )
+        )
+    }
+}

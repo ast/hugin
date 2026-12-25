@@ -12,6 +12,7 @@ playback = ["dep:cpal", "dep:opus"]
 hugin-proto.workspace = true
 hugin-net.workspace = true
 bytes.workspace = true
+fastrand.workspace = true
 futures-util.workspace = true
 thiserror.workspace = true
 tokio.workspace = true

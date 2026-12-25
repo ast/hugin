@@ -169,3 +169,100 @@ async fn a_local_engine_has_no_key_and_needs_none() {
     assert!(client.link_stats().is_none());
     assert!(!engine.net.identity.exists());
 }
+
+/// A QUIC engine on a port of the test's choosing, that can be stopped.
+struct Stoppable {
+    serving: tokio::task::JoinHandle<()>,
+    _engine: hugin_engine::Engine,
+}
+
+impl Stoppable {
+    async fn start(addr: std::net::SocketAddr, identity: &Identity) -> Stoppable {
+        let engine = hugin_engine::Engine::start(Vec::new(), hugin_plugins::registry());
+        // An engine stopped within this process lets go of its port a
+        // moment after it is told to.
+        let mut tries = 0;
+        let listener = loop {
+            match hugin_net::QuicListener::bind(addr, identity) {
+                Ok(listener) => break listener,
+                Err(err) if tries == 40 => panic!("{err}"),
+                Err(_) => {
+                    tries += 1;
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            }
+        };
+        let serving = tokio::spawn(hugin_engine::serve_quic(listener, engine.handle()));
+        Stoppable {
+            serving,
+            _engine: engine,
+        }
+    }
+
+    async fn stop(self) {
+        self.serving.abort();
+        let _ = self.serving.await;
+    }
+}
+
+fn free_port() -> std::net::SocketAddr {
+    let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    socket.local_addr().unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_client_keeps_trying_and_comes_back_when_the_engine_does() {
+    let dir = tempfile::tempdir().unwrap();
+    let net = hugin_client::NetConfig {
+        identity: dir.path().join("identity.key"),
+        known_engines: dir.path().join("known_engines"),
+    };
+    let addr = free_port();
+    let engine_key = dir.path().join("engine.key");
+    let mut reconnect =
+        hugin_client::Reconnect::new(Endpoint::Quic(addr.to_string()), "patient", net);
+
+    // Nobody is there until the first attempt has given up: it says so,
+    // waits and tries again.
+    let later = {
+        let identity = Identity::load_or_create(&engine_key).unwrap();
+        tokio::spawn(async move {
+            tokio::time::sleep(hugin_net::HANDSHAKE_TIMEOUT + Duration::from_millis(200)).await;
+            Stoppable::start(addr, &identity).await
+        })
+    };
+    let mut waits = 0;
+    let (mut client, _) = reconnect.connect(|_, _| waits += 1).await.unwrap();
+    assert!(waits >= 1, "connected to nobody");
+    let engine = later.await.unwrap();
+
+    // The engine goes away: the client is told, without being asked.
+    engine.stop().await;
+    let lost = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            match client.recv().await {
+                Ok(Some(_)) => {}
+                Ok(None) | Err(_) => break,
+            }
+        }
+    })
+    .await;
+    assert!(
+        lost.is_ok(),
+        "the client never noticed that the engine was gone"
+    );
+
+    // The same engine, back at its address: the client is let in again.
+    let identity = Identity::load_or_create(&engine_key).unwrap();
+    let engine = Stoppable::start(addr, &identity).await;
+    let (mut client, _) = reconnect.connect(|_, _| {}).await.unwrap();
+    assert!(!client.met_now());
+    client.send(&ClientMsg::Ping(5)).await.unwrap();
+    assert_eq!(next_msg(&mut client).await, ServerMsg::Pong(5));
+    engine.stop().await;
+
+    // Another engine in its place: trying again cannot help, and it stops.
+    let _impostor = Stoppable::start(addr, &Identity::generate()).await;
+    let err = reconnect.connect(|_, _| {}).await.err().expect("let in");
+    assert!(matches!(err, ClientError::EngineKeyChanged { .. }), "{err}");
+}
