@@ -20,6 +20,7 @@ build outside it.
     cargo run -p hugin-gtk                    # spectrum, waterfall, click to tune, audio
     cargo run -p hugin-ctl -- hello           # state snapshot; see --help for more
     cargo run -p hugin-ctl -- engines         # engines that announce themselves; `-c NAME` reaches one
+    cargo run -p hugin-ctl -- key show        # this user's key, as the line an engine's authorised keys want
     cargo run -p hugin-ctl -- stats --seconds 1   # load of each DSP thread, drops
     cargo run -p hugin-ctl -- param               # the receiver's settings; `param gain 12`, `rate 2500000`
 
@@ -60,8 +61,10 @@ tools over ad-hoc scripts when checking a change against a running engine:
 - `stats`, `ping`, `benchmark` — the engine's own load, drops and latency.
 
 An engine on another machine: `hugind --listen quic:0.0.0.0:7373 --announce`
-there (for now any client's key is let in: only on a trusted network), and
-it appears in `engines` by its announced name. `link` says how the network
+there (with this user's key, from `hugin-ctl key show`, in its authorised
+keys), and it appears in `engines` by its announced name. The server does
+not trust an engine it has not met: `hugin-ctl -c NAME --accept-new hello`
+once, after comparing the fingerprint. `link` says how the network
 between is doing: round-trip time, packets lost, times reconnected. `RUST_LOG=hugin_engine=debug` turns on the
 engine's debug log.
 
@@ -354,7 +357,16 @@ More crates are added per milestone (further hardware backends, decoders).
   use. The client remembers each engine's (`KnownEngines`, as ssh does)
   and refuses a changed one: by address for an engine given by address,
   by name for one found by name (mDNS can be answered by anyone). TLS checks keys, never names or dates.
-  For now the engine admits any client key and logs it.
+- An engine lets in the keys in its list (`AuthorizedKeys`, read again
+  when the file changes; `Admission`), asked at the door in `serve_quic`;
+  another key is answered `Reject` with the line to add. What a key may
+  do (`Access`) goes with the client into the controller, the one place
+  a `listen` client's commands are refused. The Unix socket has full
+  control. `--allow-anyone` is for tests and one's own network.
+- A client does not trust an engine it has not met
+  (`NetConfig::accept_new`): the connection ends before `Hello` with
+  `ClientError::UnknownEngine`, whose `trust()` remembers the key. In
+  `hugin-gtk` the question is answered by the action `engine-trust`.
 - Both ends keep the link alive (2 s) and give up after 8 s of silence;
   an engine that shuts down says so (`QuicCloser`). A client that means to
   stay uses `Reconnect` (with `Backoff`), which stops only where trying

@@ -9,6 +9,9 @@
 
 let
   cfg = config.services.hugind;
+  authorizedKeys = pkgs.writeText "hugind-authorized-keys" (
+    lib.concatMapStrings (line: line + "\n") cfg.authorizedKeys
+  );
   socket = "/run/hugind/hugind.sock";
 in
 {
@@ -36,8 +39,8 @@ in
       type = lib.types.str;
       default = "0.0.0.0";
       description = ''
-        The address to listen on for clients on the network. There is no
-        encryption or authentication on it: see `interfaces`.
+        The address to listen on for clients on the network (QUIC). Only
+        clients whose keys are in `authorizedKeys` are let in.
       '';
     };
 
@@ -52,9 +55,25 @@ in
       default = [ ];
       example = [ "tailscale0" ];
       description = ''
-        The interfaces on which the firewall lets clients in. Whoever
-        reaches the port controls the receiver, so name only networks
-        that are trusted. With none, the port stays closed.
+        The interfaces on which the firewall lets clients in. With none,
+        the port stays closed.
+      '';
+    };
+
+    authorizedKeys = lib.mkOption {
+      type = lib.types.listOf lib.types.singleLineStr;
+      default = [ ];
+      example = [
+        "ed25519 jJjXXcAOKkW1orn53v+zrJ9x+d8niYtAeJtvU9bt6po albin@fractal"
+        "ed25519 3q2+7wAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA guest listen"
+      ];
+      description = ''
+        The keys of the clients let in from the network, as
+        `hugin-ctl key show` prints them: `ed25519 BASE64 NAME`, with
+        ` listen` after the name for one that may listen but not
+        command. They are public keys: nothing here is secret. With
+        none, nobody is let in from the network; a client that tries is
+        told the line to add.
       '';
     };
 
@@ -123,6 +142,8 @@ in
               "unix:${socket}"
               "--listen"
               "quic:${cfg.address}:${toString cfg.port}"
+              "--authorized-keys"
+              authorizedKeys
             ]
             (lib.optionals (cfg.device != null) [
               "--device"

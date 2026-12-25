@@ -88,9 +88,21 @@ that shows another key later, as ssh does. A client that loses its engine
 says so and connects again by itself when the engine is back; sound
 survives the odd lost packet.
 
-For now an engine lets in a client with any key, and whoever is let in
-controls the receiver: listen only on a network you trust, or through a
-VPN. `--announce` makes the engine findable by name (mDNS).
+An engine lets in only the clients whose keys it has been given, in
+`~/.config/hugin/authorized_keys` (or `--authorized-keys FILE`), one to a
+line. A client shows its line with
+
+    hugin-ctl key show                 # ed25519 BASE64 you@machine
+
+and one that is refused is told the line to add. With ` listen` after
+the name a client may listen and look, but not change anything. The file
+is read again when it changes; no restart is needed.
+
+The first time a client meets an engine it shows the fingerprint of the
+engine's key and asks: `hugin-gtk` in a dialog, `hugin-ctl` by refusing
+until told `--accept-new`. Compare it with what the engine says of itself
+(in its log when it starts, or `hugin-ctl key show --file` on its key
+file). `--announce` makes the engine findable by name (mDNS).
 
 The protocol is written down in `docs/protocol.md`.
 

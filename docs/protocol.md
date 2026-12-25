@@ -1,4 +1,4 @@
-# The Hugin protocol, version 11
+# The Hugin protocol, version 12
 
 How an engine (`hugind`) and its clients talk. The types are in
 `crates/hugin-proto`; how they are carried is in `crates/hugin-net`. This
@@ -65,12 +65,16 @@ it answers.
    `u16`. Another magic or another version ends the connection; both
    numbers are in the error. *QUIC only:* the engine then opens its two
    media streams.
-4. The client sends `Hello { client_name }`.
+4. The client sends `Hello { client_name }`. A client that will not
+   trust the engine's key (see "Identity and trust") closes here instead,
+   having said nothing.
 5. The engine answers `ServerHello::Welcome` with the client's id, the
-   engine's version, the state revision, a snapshot of the whole state and
-   the demodulators there are. `ServerHello::Reject { reason }` is the
-   other answer, after which the engine closes; no engine of this version
-   sends it, and a client must understand it.
+   engine's version, the state revision, a snapshot of the whole state,
+   the demodulators there are, and what the client may do (`Access`). To
+   a client whose key it does not let in it answers
+   `ServerHello::Reject { reason }` and closes, once the client has had
+   time to read it; the reason is for a person, and has the key, its
+   fingerprint and the line that would let it in.
 
 The engine gives a client five seconds for the TLS handshake, five for
 the preamble and five for its `Hello`; handshakes do not wait for each
@@ -157,13 +161,28 @@ address, and `name:NAME` (lower case, spaces as they are) for one asked
 for by the name it announces: a name is looked up on the network anew
 each time and may be answered by anyone, so it is the name the key is
 tied to, wherever the engine is. An engine met for the first time is
-remembered. One that shows another key than the one remembered is
-refused, and the user is told both fingerprints and the file to mend if
-the new key is right.
+not trusted unasked: the client ends the connection before its `Hello`
+and shows the user the fingerprint, to compare with the one the engine
+gives of itself; only when the user says so is the key remembered
+(`hugin-ctl --accept-new`, the question `hugin-gtk` asks). One that
+shows another key than the one remembered is refused, and the user is
+told both fingerprints and the file to mend if the new key is right.
 
-In this version an engine admits a client with any key and logs its
-fingerprint. Which keys may connect, and what each may do, is the next
-version's.
+An engine lets in over QUIC the keys in its file of authorised keys
+(`hugind --authorized-keys`, by default `~/.config/hugin/authorized_keys`),
+one `ed25519 BASE64 NAME` per line; `#` begins a comment. `NAME` is one
+word, for the reader and the log. A fourth word `listen` gives
+`Access::Listen` in place of `Access::Control`: such a client may
+subscribe, ping and ask for statistics, and each of its commands is
+answered `CmdResult` with an error and carried out not at all. The last
+line for a key counts. The file is read again when it has changed; a
+file that cannot be read then changes nothing until it is right. A
+change is for those who connect after it: a connection already made
+lasts until it ends. A missing file lets in nobody. `hugind
+--allow-anyone` lets in every key with `Access::Control`, for a network
+that is one's own.
+
+The Unix socket has no keys: whoever may open it has `Access::Control`.
 
 An engine may announce itself by mDNS as `_hugin._udp.local.` with the TXT
 records `proto` (this version), `version` (the release) and `fp` (its
@@ -186,7 +205,8 @@ either way. An engine asked for by name is looked up again at every
 attempt. Subscriptions do not outlive a connection: the client takes the
 new snapshot and asks for its streams anew. It stops trying only where
 trying cannot help: another protocol version (shown or announced),
-another key than remembered, a `Reject`, a name that two engines
+another key than remembered, an engine not met before that the user
+has not said to trust, a `Reject`, a name that two engines
 announce, or a key file or `known_engines` of its own that cannot be
 read.
 
