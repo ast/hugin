@@ -5,8 +5,10 @@ use crate::quic_config::HANDSHAKE_TIMEOUT;
 use crate::{FrameReader, Lanes, Link, NetError};
 use futures_util::SinkExt;
 use hugin_proto::{Frame, FrameCodec, read_preamble, write_preamble};
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
+use tokio::sync::Notify;
 use tokio::sync::mpsc;
 use tokio::time::timeout;
 use tokio_util::codec::FramedWrite;
@@ -66,8 +68,9 @@ impl ServerConn {
             Transport::Stream(mut read, mut write) => {
                 write_preamble(&mut write).await?;
                 read_preamble(&mut read).await?;
-                tokio::spawn(write_stream(write, queues));
-                Ok((FrameReader::new(read), lanes, Link::local()))
+                let link = Link::local();
+                tokio::spawn(write_stream(write, queues, link.ended()));
+                Ok((FrameReader::new(read), lanes, link))
             }
             Transport::Quic(connection) => {
                 // The client opens the control stream by speaking first.
@@ -105,7 +108,7 @@ async fn open_media(
 
 /// One stream for everything: what is most urgent goes first, but a write
 /// in progress is waited for whatever it carries.
-async fn write_stream(write: BoxedWrite, mut queues: LaneQueues) {
+async fn write_stream(write: BoxedWrite, mut queues: LaneQueues, ended: Arc<Notify>) {
     let mut frames = FramedWrite::new(write, FrameCodec::new());
     loop {
         let frame = tokio::select! {
@@ -118,8 +121,13 @@ async fn write_stream(write: BoxedWrite, mut queues: LaneQueues) {
             Some(frame) = queues.audio.recv() => frame,
             Some(frame) = queues.spectrum.recv() => frame,
         };
-        if frames.send(frame).await.is_err() {
-            break;
+        // A client that takes nothing is not waited for once the engine
+        // has closed the connection: the socket is closed under it.
+        tokio::select! {
+            sent = frames.send(frame) => if sent.is_err() {
+                break;
+            },
+            _ = ended.notified() => return,
         }
     }
     let _ = frames.get_mut().shutdown().await;

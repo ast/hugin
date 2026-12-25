@@ -15,9 +15,9 @@ pub enum ClientError {
     #[error(transparent)]
     Net(#[from] NetError),
     #[error(
-        "the engine at {engine} shows the key {found}, not {pinned} as when it was first met. \
+        "the engine {engine} shows the key {found}, not {pinned} as when it was first met. \
          Either another machine has taken its place, or the engine has a new key. \
-         If the new key is right, remove the line for {engine} from {} and connect again",
+         If the new key is right, remove every line for it from {} and connect again",
         known_engines.display()
     )]
     EngineKeyChanged {

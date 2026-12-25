@@ -1,7 +1,7 @@
 use crate::audio_sub::AudioSub;
 use crate::spectrum_sub::SpectrumSub;
 use crate::{ClientCounters, ConnError, EngineGone, EngineHandle};
-use hugin_net::{HANDSHAKE_TIMEOUT, Lanes, ServerConn};
+use hugin_net::{FrameReader, HANDSHAKE_TIMEOUT, Lanes, ServerConn};
 use hugin_proto::{ClientMsg, Frame, Hello, ServerHello, ServerMsg, StreamSpec, SubInfo, Welcome};
 use hugin_types::ClientId;
 use std::collections::HashMap;
@@ -15,8 +15,8 @@ use tokio::time::timeout;
 const MAX_SUBSCRIPTIONS: usize = 32;
 
 /// Answers from the controller that may wait for the connection's loop.
-/// The loop waits for no socket, so this is ample; a client whose queue
-/// is full all the same loses the answer, and the controller goes on.
+/// The loop passes on no more questions than this at a time, so the
+/// queue is never full and no answer is lost.
 pub const DIRECT_QUEUE: usize = 64;
 
 /// Tells the controller that the client is gone, however the connection ends.
@@ -96,7 +96,21 @@ fn control<T: serde::Serialize>(lanes: &Lanes, msg: &T) -> Result<(), ConnError>
 /// connection's lanes, each written by a task of its own, so a client that
 /// is slow to read holds up neither its own pings nor anybody else.
 pub async fn run_connection(conn: ServerConn, engine: EngineHandle) -> Result<(), ConnError> {
-    let (mut reader, lanes, _link) = conn.start().await?;
+    let (reader, lanes, link) = conn.start().await?;
+    let ended = serve(reader, lanes, engine).await;
+    // A client that is let go is told so, and its connection is closed
+    // whether or not it is taking what it was sent.
+    if let Err(err) = &ended {
+        link.close(&err.to_string());
+    }
+    ended
+}
+
+async fn serve(
+    mut reader: FrameReader,
+    lanes: Lanes,
+    engine: EngineHandle,
+) -> Result<(), ConnError> {
     let hello: Hello = match timeout(HANDSHAKE_TIMEOUT, reader.next()).await {
         Err(_) => return Err(ConnError::HandshakeTimeout),
         Ok(None) => return Err(ConnError::ClosedDuringHandshake),
@@ -126,11 +140,19 @@ pub async fn run_connection(conn: ServerConn, engine: EngineHandle) -> Result<()
     }));
     control(&lanes, &welcome)?;
 
+    // Questions passed to the controller that it has not answered yet.
+    // No more are read than its answers have room for, so that none is
+    // lost: a client that asks faster than it is answered waits.
+    let mut unanswered = 0usize;
+
     loop {
         tokio::select! {
             biased;
 
-            Some(msg) = direct_rx.recv() => control(&lanes, &msg)?,
+            Some(msg) = direct_rx.recv() => {
+                unanswered = unanswered.saturating_sub(1);
+                control(&lanes, &msg)?;
+            }
             event = events.recv() => match event {
                 Ok(event) => {
                     let msg = ServerMsg::State {
@@ -145,7 +167,7 @@ pub async fn run_connection(conn: ServerConn, engine: EngineHandle) -> Result<()
                 Err(RecvError::Lagged(missed)) => return Err(ConnError::StateLagged(missed)),
                 Err(RecvError::Closed) => return Err(EngineGone.into()),
             },
-            frame = reader.next() => {
+            frame = reader.next(), if unanswered < DIRECT_QUEUE => {
                 let Some(frame) = frame else { return Ok(()) };
                 match frame?.decode_control::<ClientMsg>()? {
                     ClientMsg::Ping(value) => control(&lanes, &ServerMsg::Pong(value))?,
@@ -157,7 +179,11 @@ pub async fn run_connection(conn: ServerConn, engine: EngineHandle) -> Result<()
                         subs.remove(sub);
                         untold.remove(&sub);
                     }
-                    msg => engine.client_msg(client, msg)?,
+                    // Each of these is answered once by the controller.
+                    msg @ (ClientMsg::Cmd { .. } | ClientMsg::Stats { .. }) => {
+                        unanswered += 1;
+                        engine.client_msg(client, msg)?;
+                    }
                 }
             }
             row = rows.recv() => match row {

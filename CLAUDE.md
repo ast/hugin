@@ -346,11 +346,14 @@ More crates are added per milestone (further hardware backends, decoders).
   the stream; over QUIC control and spectrum are streams and audio is
   datagrams. The engine's loop for a client (`connection.rs`) waits for no
   socket: it fills the lanes with `try_send`. A full control lane ends the
-  connection; full media lanes drop and count. Keep it so: nothing on the
+  connection (closed and told why, `Link::close`); full media lanes drop
+  and count. No more questions are read from a client than the
+  controller's answers have room for (`DIRECT_QUEUE`), so none is lost. Keep it so: nothing on the
   path to a client may be unbounded or awaited by the controller.
 - Every engine and client has an Ed25519 key (`Identity`), made on first
   use. The client remembers each engine's (`KnownEngines`, as ssh does)
-  and refuses a changed one. TLS checks keys, never names or dates.
+  and refuses a changed one: by address for an engine given by address,
+  by name for one found by name (mDNS can be answered by anyone). TLS checks keys, never names or dates.
   For now the engine admits any client key and logs it.
 - Both ends keep the link alive (2 s) and give up after 8 s of silence;
   an engine that shuts down says so (`QuicCloser`). A client that means to

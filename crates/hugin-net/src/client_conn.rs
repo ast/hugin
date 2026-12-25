@@ -2,6 +2,7 @@ use crate::frame_reader::BoxedRead;
 use crate::link::CLOSED_BY_US;
 use crate::quic_config::{HANDSHAKE_TIMEOUT, quic, transport};
 use crate::{Identity, Link, NetError, PublicKey, Trust, tls};
+use futures_util::stream::FuturesUnordered;
 use futures_util::{SinkExt, StreamExt};
 use hugin_proto::{Frame, FrameCodec, read_preamble, write_preamble};
 use quinn::crypto::rustls::QuicClientConfig;
@@ -73,29 +74,62 @@ impl ClientConn {
             addr: addr.to_string(),
             reason,
         };
-        timeout(
-            HANDSHAKE_TIMEOUT,
-            Self::connect_untimed(addr, identity, trust),
-        )
-        .await
-        .map_err(|_| unreachable("no answer".into()))?
-    }
-
-    async fn connect_untimed(
-        addr: &str,
-        identity: &Identity,
-        trust: Trust,
-    ) -> Result<(ClientConn, PublicKey), NetError> {
-        let unreachable = |reason: String| NetError::Connect {
-            addr: addr.to_string(),
-            reason,
-        };
-        let remote: SocketAddr = tokio::net::lookup_host(addr)
+        let remotes: Vec<SocketAddr> = tokio::net::lookup_host(addr)
             .await
             .map_err(|err| unreachable(err.to_string()))?
-            .next()
-            .ok_or_else(|| unreachable("the name has no address".into()))?;
+            .collect();
+        if remotes.is_empty() {
+            return Err(unreachable("the name has no address".into()));
+        }
+        // A name may have several addresses (`localhost` is two), and the
+        // engine may be listening on one of them only: all are tried at
+        // once, and the first to answer is the one used.
+        let mut attempts: FuturesUnordered<_> = remotes
+            .iter()
+            .map(|&remote| Self::connect_addr(remote, identity, trust))
+            .collect();
+        let tried = || {
+            let tried: Vec<String> = remotes.iter().map(SocketAddr::to_string).collect();
+            tried.join(", ")
+        };
+        let raced = timeout(HANDSHAKE_TIMEOUT, async {
+            let mut last = None;
+            while let Some(attempt) = attempts.next().await {
+                match attempt {
+                    Ok(connected) => return Ok(connected),
+                    // An engine that is not the one expected is the
+                    // answer, whatever the other addresses say.
+                    Err(err @ NetError::KeyMismatch { .. }) => return Err(err),
+                    Err(err) => last = Some(err),
+                }
+            }
+            Err(last.expect("at least one address was tried"))
+        })
+        .await;
+        let (endpoint, connection, key) = match raced {
+            Ok(Ok(connected)) => connected,
+            Ok(Err(NetError::Connect { reason, .. })) => {
+                return Err(unreachable(format!("{reason} (tried {})", tried())));
+            }
+            Ok(Err(err)) => return Err(err),
+            Err(_) => return Err(unreachable(format!("no answer from {}", tried()))),
+        };
+        drop(attempts);
+        timeout(HANDSHAKE_TIMEOUT, Self::open(endpoint, connection, key))
+            .await
+            .map_err(|_| unreachable("no answer".into()))?
+    }
 
+    /// The QUIC handshake with the engine at one address.
+    async fn connect_addr(
+        remote: SocketAddr,
+        identity: &Identity,
+        trust: Trust,
+    ) -> Result<(quinn::Endpoint, quinn::Connection, PublicKey), NetError> {
+        let unreachable = |reason: String| NetError::Connect {
+            addr: remote.to_string(),
+            reason,
+        };
         let (config, verifier) = tls::client_config(identity, trust)?;
         let crypto = QuicClientConfig::try_from(config).map_err(quic)?;
         let mut config = quinn::ClientConfig::new(Arc::new(crypto));
@@ -120,7 +154,15 @@ impl ClientConn {
                 _ => unreachable(err.to_string()),
             })?;
         let key = tls::peer_key(&connection)?;
+        Ok((endpoint, connection, key))
+    }
 
+    /// The control stream and the preambles, on a connection made.
+    async fn open(
+        endpoint: quinn::Endpoint,
+        connection: quinn::Connection,
+        key: PublicKey,
+    ) -> Result<(ClientConn, PublicKey), NetError> {
         // Speaking first is what opens the control stream.
         let closed = |err: quinn::ConnectionError| NetError::Closed(err.to_string());
         let (mut write, mut read) = connection.open_bi().await.map_err(closed)?;

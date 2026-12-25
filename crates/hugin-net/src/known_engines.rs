@@ -1,6 +1,6 @@
 use crate::{Known, NetError, PublicKey};
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
@@ -12,6 +12,9 @@ pub struct KnownEngines {
     path: PathBuf,
     entries: Vec<(String, PublicKey)>,
 }
+
+/// Begins the entry of an engine remembered by name.
+const NAME_PREFIX: &str = "name:";
 
 impl KnownEngines {
     /// A file that is not there is one with no engines in it.
@@ -37,11 +40,17 @@ impl KnownEngines {
                 line: index + 1,
                 reason,
             };
-            let (host, key) = line
-                .split_once(char::is_whitespace)
-                .ok_or_else(|| bad("expected 'HOST:PORT ed25519 BASE64'".into()))?;
-            let key = key.parse().map_err(|err: NetError| bad(err.to_string()))?;
-            entries.push((host.to_string(), key));
+            // The key is the last two words; what stands before them is
+            // the engine, which as a name may have spaces in it.
+            let mut words = line.rsplitn(3, char::is_whitespace);
+            let (Some(base64), Some(kind), Some(host)) = (words.next(), words.next(), words.next())
+            else {
+                return Err(bad("expected 'HOST:PORT ed25519 BASE64'".into()));
+            };
+            let key = format!("{kind} {base64}")
+                .parse()
+                .map_err(|err: NetError| bad(err.to_string()))?;
+            entries.push((host.trim_end().to_string(), key));
         }
         Ok(KnownEngines {
             path: path.to_path_buf(),
@@ -66,7 +75,20 @@ impl KnownEngines {
         Some(*key)
     }
 
-    /// The addresses of the engines met, each once, in the order met.
+    /// What an engine asked for by the name it announces is remembered
+    /// under: the name, whatever its address is at the moment, so that
+    /// another machine cannot take the name and be taken for it.
+    pub fn name_label(name: &str) -> String {
+        format!("{NAME_PREFIX}{}", name.trim().to_lowercase())
+    }
+
+    /// The name, if `label` is one an engine is remembered under by name.
+    pub fn name_of(label: &str) -> Option<&str> {
+        label.strip_prefix(NAME_PREFIX)
+    }
+
+    /// The addresses and names of the engines met, each once, in the
+    /// order met.
     pub fn hosts(&self) -> Vec<String> {
         let mut hosts: Vec<String> = Vec::new();
         for (host, _) in &self.entries {
@@ -99,12 +121,26 @@ impl KnownEngines {
                 .map_err(file)?;
         }
         let mut out = fs::OpenOptions::new()
+            .read(true)
             .append(true)
             .create(true)
             .mode(0o600)
             .open(&self.path)
             .map_err(file)?;
-        writeln!(out, "{host} {}", key.to_text()).map_err(file)?;
+        // On a line of its own, also after one that was left unended,
+        // and in one write, so that two programs do not mix theirs.
+        let mut line = String::new();
+        let len = out.metadata().map_err(file)?.len();
+        if len > 0 {
+            let mut last = [0u8; 1];
+            out.seek(SeekFrom::End(-1)).map_err(file)?;
+            out.read_exact(&mut last).map_err(file)?;
+            if last != *b"\n" {
+                line.push('\n');
+            }
+        }
+        line.push_str(&format!("{host} {}\n", key.to_text()));
+        out.write_all(line.as_bytes()).map_err(file)?;
         self.entries.push((host.to_string(), *key));
         Ok(())
     }
@@ -135,6 +171,34 @@ mod tests {
         // Another address is another entry, whatever the key.
         assert_eq!(reloaded.check("10.0.0.1:7373", &key), Known::New);
         assert_eq!(reloaded.hosts(), ["shack.local:7373"]);
+    }
+
+    #[test]
+    fn an_engine_is_remembered_by_name_too_spaces_and_all() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("known_engines");
+        let key = PublicKey([4; 32]);
+        let label = KnownEngines::name_label("Bench Test");
+        assert_eq!(label, "name:bench test");
+        let mut known = KnownEngines::load(&path).unwrap();
+        known.pin(&label, &key).unwrap();
+        let reloaded = KnownEngines::load(&path).unwrap();
+        assert_eq!(reloaded.check(&label, &key), Known::Same);
+        assert_eq!(KnownEngines::name_of(&label), Some("bench test"));
+        assert_eq!(KnownEngines::name_of("10.0.0.1:7373"), None);
+    }
+
+    #[test]
+    fn a_file_whose_last_line_is_not_ended_is_not_spoilt() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("known_engines");
+        let (old, new) = (PublicKey([5; 32]), PublicKey([6; 32]));
+        std::fs::write(&path, format!("old:7373 {}", old.to_text())).unwrap();
+        let mut known = KnownEngines::load(&path).unwrap();
+        known.pin("new:7373", &new).unwrap();
+        let reloaded = KnownEngines::load(&path).unwrap();
+        assert_eq!(reloaded.check("old:7373", &old), Known::Same);
+        assert_eq!(reloaded.check("new:7373", &new), Known::Same);
     }
 
     #[test]

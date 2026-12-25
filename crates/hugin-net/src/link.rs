@@ -1,20 +1,29 @@
 use crate::LinkStats;
+use std::sync::Arc;
+use tokio::sync::Notify;
 
 /// A handle on a connection for asking how it is doing and for ending
 /// it, apart from what is sent over it.
 #[derive(Debug, Clone)]
 pub struct Link {
     quic: Option<quinn::Connection>,
+    /// Told when this end closes the connection: what writes to a
+    /// stream stops, whatever it was waiting for.
+    ended: Arc<Notify>,
 }
 
 impl Link {
     /// A stream on this machine: there is nothing to measure.
     pub(crate) fn local() -> Link {
-        Link { quic: None }
+        Link {
+            quic: None,
+            ended: Arc::new(Notify::new()),
+        }
     }
 
     pub(crate) fn quic(connection: quinn::Connection) -> Link {
         Link {
+            ended: Arc::new(Notify::new()),
             quic: Some(connection),
         }
     }
@@ -58,6 +67,11 @@ impl Link {
         if let Some(connection) = &self.quic {
             connection.close(CLOSED_BY_US, reason.as_bytes());
         }
+        self.ended.notify_one();
+    }
+
+    pub(crate) fn ended(&self) -> Arc<Notify> {
+        Arc::clone(&self.ended)
     }
 }
 

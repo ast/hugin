@@ -265,3 +265,74 @@ async fn an_engine_that_shuts_down_tells_its_clients_at_once() {
     );
     drop(pair.lanes);
 }
+
+#[tokio::test]
+async fn a_handshake_that_hangs_holds_up_nobody() {
+    let engine = Identity::generate();
+    let listener = QuicListener::bind("127.0.0.1:0".parse().unwrap(), &engine).unwrap();
+    let addr = listener.local_addr();
+    let accepting = tokio::spawn(async move {
+        while let Some((conn, _)) = listener.accept().await {
+            tokio::spawn(conn.start());
+        }
+    });
+
+    // One whose packets reach the engine, but who never hears an answer.
+    let one_way = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let deaf_addr = one_way.local_addr().unwrap().to_string();
+    tokio::spawn(async move {
+        let mut buf = [0u8; 2048];
+        while let Ok((len, from)) = one_way.recv_from(&mut buf).await {
+            if from != addr {
+                let _ = one_way.send_to(&buf[..len], addr).await;
+            }
+        }
+    });
+    let deaf = tokio::spawn(async move {
+        let me = Identity::generate();
+        let _ = ClientConn::connect_quic(&deaf_addr, &me, Trust::Any).await;
+    });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    let me = Identity::generate();
+    let started = std::time::Instant::now();
+    let _conn = ClientConn::connect_quic(&addr.to_string(), &me, Trust::Any)
+        .await
+        .unwrap();
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "waited {:?} behind another's handshake",
+        started.elapsed()
+    );
+    deaf.abort();
+    accepting.abort();
+}
+
+#[tokio::test]
+async fn every_address_of_a_name_is_tried() {
+    // `localhost` is both ::1 and 127.0.0.1; the engine is on one only.
+    let engine = Identity::generate();
+    let listener = QuicListener::bind("127.0.0.1:0".parse().unwrap(), &engine).unwrap();
+    let port = listener.local_addr().port();
+    let accepting = tokio::spawn(async move {
+        while let Some((conn, _)) = listener.accept().await {
+            tokio::spawn(conn.start());
+        }
+    });
+    let me = Identity::generate();
+    let (_conn, key) = ClientConn::connect_quic(&format!("localhost:{port}"), &me, Trust::Any)
+        .await
+        .unwrap();
+    assert_eq!(key, engine.public_key());
+    accepting.abort();
+}
+
+#[tokio::test]
+async fn an_address_that_does_not_answer_is_named() {
+    let me = Identity::generate();
+    let err = ClientConn::connect_quic("127.0.0.1:9", &me, Trust::Any)
+        .await
+        .err()
+        .unwrap();
+    assert!(err.to_string().contains("127.0.0.1:9"), "{err}");
+}

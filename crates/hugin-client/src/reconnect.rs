@@ -65,11 +65,15 @@ impl Reconnect {
     }
 
     async fn attempt(&self) -> Result<(Client, Welcome), ClientError> {
-        let endpoint = match &self.engine {
-            EngineRef::At(endpoint) => endpoint.clone(),
-            EngineRef::Named(name) => lookup(name.clone(), Self::LOOKUP).await?,
-        };
-        Client::connect_with(&endpoint, &self.name, &self.config).await
+        match &self.engine {
+            EngineRef::At(endpoint) => {
+                Client::connect_with(endpoint, &self.name, &self.config).await
+            }
+            EngineRef::Named(engine) => {
+                let endpoint = lookup(engine.clone(), Self::LOOKUP).await?;
+                Client::connect_named(&endpoint, engine, &self.name, &self.config).await
+            }
+        }
     }
 
     /// The wait after a connection that was lost at once, so that an

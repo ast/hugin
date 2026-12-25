@@ -31,13 +31,30 @@ impl Client {
         name: &str,
         within: std::time::Duration,
     ) -> Result<(Client, Welcome), ClientError> {
-        let endpoint = match engine {
-            crate::EngineRef::At(endpoint) => endpoint.clone(),
+        let config = NetConfig::for_user();
+        match engine {
+            crate::EngineRef::At(endpoint) => Self::connect_with(endpoint, name, &config).await,
             crate::EngineRef::Named(engine) => {
-                crate::reconnect::lookup(engine.clone(), within).await?
+                let endpoint = crate::reconnect::lookup(engine.clone(), within).await?;
+                Self::connect_named(&endpoint, engine, name, &config).await
             }
-        };
-        Self::connect(&endpoint, name).await
+        }
+    }
+
+    /// Connects to the engine that announces itself as `engine` and was
+    /// found at `endpoint`. Its key is remembered under the name, not the
+    /// address, which anyone on the network can answer a search with: an
+    /// engine of that name with another key than last time is refused
+    /// wherever it is, and the same engine is known again wherever it
+    /// has moved.
+    pub async fn connect_named(
+        endpoint: &Endpoint,
+        engine: &str,
+        name: &str,
+        config: &NetConfig,
+    ) -> Result<(Client, Welcome), ClientError> {
+        let known_as = Some((KnownEngines::name_label(engine), engine.to_string()));
+        Self::connect_known_as(endpoint, known_as, name, config).await
     }
 
     /// As `connect`, with the key and the list of known engines in the
@@ -49,6 +66,17 @@ impl Client {
     /// engine has lost its key, and only the user can tell which.
     pub async fn connect_with(
         endpoint: &Endpoint,
+        name: &str,
+        config: &NetConfig,
+    ) -> Result<(Client, Welcome), ClientError> {
+        Self::connect_known_as(endpoint, None, name, config).await
+    }
+
+    /// `known_as` is what the engine's key is remembered under and what
+    /// the engine is called when its key is another; its address if none.
+    async fn connect_known_as(
+        endpoint: &Endpoint,
+        known_as: Option<(String, String)>,
         name: &str,
         config: &NetConfig,
     ) -> Result<(Client, Welcome), ClientError> {
@@ -66,7 +94,8 @@ impl Client {
             Endpoint::Quic(addr) => {
                 let identity = Identity::load_or_create(&config.identity)?;
                 let mut known = KnownEngines::load(&config.known_engines)?;
-                let trust = match known.pinned(addr) {
+                let (label, called) = known_as.unwrap_or_else(|| (addr.clone(), addr.clone()));
+                let trust = match known.pinned(&label) {
                     Some(key) => Trust::Pinned(key),
                     None => Trust::Any,
                 };
@@ -75,7 +104,7 @@ impl Client {
                     .map_err(|err| match err {
                         hugin_net::NetError::KeyMismatch { expected, found } => {
                             ClientError::EngineKeyChanged {
-                                engine: addr.clone(),
+                                engine: called,
                                 pinned: expected,
                                 found,
                                 known_engines: config.known_engines.clone(),
@@ -83,9 +112,9 @@ impl Client {
                         }
                         other => other.into(),
                     })?;
-                let met_now = known.check(addr, &key) == Known::New;
+                let met_now = known.check(&label, &key) == Known::New;
                 if met_now {
-                    known.pin(addr, &key)?;
+                    known.pin(&label, &key)?;
                 }
                 (conn, Some(key), met_now)
             }

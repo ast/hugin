@@ -19,7 +19,8 @@ pub struct FoundEngine {
 pub fn pick(found: &[FoundEngine], name: &str) -> Result<Endpoint, DiscoveryError> {
     let mut matches: Vec<&FoundEngine> = Vec::new();
     for engine in found {
-        if engine.name.eq_ignore_ascii_case(name)
+        if (engine.name.eq_ignore_ascii_case(name)
+            || renamed_from(&engine.name).is_some_and(|base| base.eq_ignore_ascii_case(name)))
             && !matches.iter().any(|seen| seen.endpoint == engine.endpoint)
         {
             matches.push(engine);
@@ -51,6 +52,14 @@ pub fn pick(found: &[FoundEngine], name: &str) -> Result<Endpoint, DiscoveryErro
                 .collect(),
         }),
     }
+}
+
+/// The name an engine asked for when mDNS gave it `announced`: the second
+/// to announce a name is told of as "NAME (2)", and is as much an engine
+/// of that name as the first.
+fn renamed_from(announced: &str) -> Option<&str> {
+    let (base, number) = announced.strip_suffix(')')?.rsplit_once(" (")?;
+    (!number.is_empty() && number.bytes().all(|b| b.is_ascii_digit())).then_some(base)
 }
 
 #[cfg(test)]
@@ -88,6 +97,28 @@ mod tests {
         assert!(text.contains("shack") && text.contains("lab"), "{text}");
         let text = pick(&[], "shack").unwrap_err().to_string();
         assert!(text.contains("no engine announces itself"), "{text}");
+    }
+
+    #[test]
+    fn an_engine_renamed_for_taking_anothers_name_counts_as_that_name() {
+        // What mDNS does when two announce one name: the later is
+        // told of as "NAME (2)".
+        let found = [
+            engine("shack (2)", "10.0.0.2:7373", Some(PROTO_VERSION)),
+            engine("shack", "10.0.0.9:7373", Some(PROTO_VERSION)),
+            engine("shack (b)", "10.0.0.7:7373", Some(PROTO_VERSION)),
+        ];
+        let text = pick(&found, "Shack").unwrap_err().to_string();
+        assert!(
+            text.contains("10.0.0.2:7373") && text.contains("10.0.0.9:7373"),
+            "{text}"
+        );
+        assert!(!text.contains("10.0.0.7"), "{text}");
+        // Asked for by the whole of its name, it is itself.
+        assert_eq!(
+            pick(&found, "shack (2)"),
+            Ok(Endpoint::Quic("10.0.0.2:7373".into()))
+        );
     }
 
     #[test]

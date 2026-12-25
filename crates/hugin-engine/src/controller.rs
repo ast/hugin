@@ -746,7 +746,8 @@ impl Controller {
     fn send_direct(&self, client: ClientId, msg: ServerMsg) {
         if let Some(entry) = self.clients.get(&client) {
             // An error means the connection is closing; its Leave follows.
-            // So does one that is full: the client is far behind, and
+            // It is never full: a connection passes on no more questions
+            // than there is room for answers to (`DIRECT_QUEUE`), and
             // the controller waits for nobody.
             let _ = entry.direct.try_send(msg);
         }

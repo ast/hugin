@@ -29,7 +29,7 @@ each other.
 
 | Lane | Carries | When the client is slow |
 |---|---|---|
-| control | answers, state changes | never dropped; 256 frames behind ends the connection |
+| control | answers, state changes | never dropped; a client 256 frames behind is let go, told why, and its connection closed |
 | spectrum | spectrum rows | rows are skipped, counted, and told of in one `Gap` before the next row that gets through |
 | audio | audio packets | packets are dropped and counted; the next one sent is flagged as following a hole |
 
@@ -59,19 +59,25 @@ it answers.
    handshake's signature (the peer holds the key) and, by a client that
    has met the engine before, that the key is the one remembered.
    Certificate names, dates and authorities are not looked at.
-2. *QUIC only.* The client opens the control stream by writing on it; the
-   engine opens its two media streams.
+2. *QUIC only.* The client opens the control stream by writing on it.
 3. Each end writes a **preamble** on the control lane and reads the
    other's: the four bytes `HUGN` and the version as a little-endian
    `u16`. Another magic or another version ends the connection; both
-   numbers are in the error.
+   numbers are in the error. *QUIC only:* the engine then opens its two
+   media streams.
 4. The client sends `Hello { client_name }`.
 5. The engine answers `ServerHello::Welcome` with the client's id, the
    engine's version, the state revision, a snapshot of the whole state and
-   the demodulators there are — or `ServerHello::Reject { reason }`, and
-   closes.
+   the demodulators there are. `ServerHello::Reject { reason }` is the
+   other answer, after which the engine closes; no engine of this version
+   sends it, and a client must understand it.
 
-Each step has five seconds.
+The engine gives a client five seconds for the TLS handshake, five for
+the preamble and five for its `Hello`; handshakes do not wait for each
+other. A client gives the engine five seconds to answer at an address,
+five for the stream and preamble and five for the `Welcome`. A host name
+with several addresses is tried at all of them at once, and the first to
+answer is used.
 
 ## Frames
 
@@ -110,6 +116,11 @@ From a client (`ClientMsg`):
 | `Ping(u64)` | `Pong` with the same number, from the connection's own task |
 | `Stats { req }` | `Stats { req, stats }`, from the controller |
 
+Every `Cmd` and `Stats` is answered, in the order asked. The engine reads
+no more of a client's messages while 64 of them wait for the controller's
+answer, so a client that asks without reading is held back by the
+transport, never answered in part.
+
 From the engine (`ServerMsg`): `CmdResult`, `State { rev, origin, change }`,
 `SubResult`, `Gap { sub, missed }`, `Stats`, `Pong`, and `Plugin { sub,
 event }` (reserved for decoders).
@@ -140,10 +151,15 @@ fingerprint is `SHA256:` and the unpadded base64 of the SHA-256 of its 32
 bytes.
 
 A client keeps the key of each engine it has met in
-`~/.config/hugin/known_engines`, one `HOST:PORT ed25519 BASE64` per line.
-An engine met for the first time under an address is remembered. One that
-shows another key than the one remembered is refused, and the user is
-told both fingerprints and which line to remove if the new key is right.
+`~/.config/hugin/known_engines`, one `ENGINE ed25519 BASE64` per line.
+`ENGINE` is `HOST:PORT` as the user gave it for an engine asked for by
+address, and `name:NAME` (lower case, spaces as they are) for one asked
+for by the name it announces: a name is looked up on the network anew
+each time and may be answered by anyone, so it is the name the key is
+tied to, wherever the engine is. An engine met for the first time is
+remembered. One that shows another key than the one remembered is
+refused, and the user is told both fingerprints and the file to mend if
+the new key is right.
 
 In this version an engine admits a client with any key and logs its
 fingerprint. Which keys may connect, and what each may do, is the next
@@ -169,17 +185,19 @@ twice as long each time up to ten seconds, each wait off by up to a fifth
 either way. An engine asked for by name is looked up again at every
 attempt. Subscriptions do not outlive a connection: the client takes the
 new snapshot and asks for its streams anew. It stops trying only where
-trying cannot help: another protocol version, another key than
-remembered, or a `Reject`.
+trying cannot help: another protocol version (shown or announced),
+another key than remembered, a `Reject`, a name that two engines
+announce, or a key file or `known_engines` of its own that cannot be
+read.
 
 ## Audio over a lossy link
 
-Datagrams are lost, duplicated and reordered. A client places each audio
+Datagrams are lost and reordered. A client places each audio
 frame by its `t`: the next one in time is played; where one or a few are
 missing the decoder fills their 20 ms from what went before; a frame whose
 place is past is not played; a hole of more than five frames, or a frame
-with the hole flag, begins the stream anew. What is played is as long as
-the time it covers.
+with the hole flag, begins the stream anew, with nothing put in between.
+Short of that, what is played is as long as the time it covers.
 
 The engine's Opus encoder is told to expect a tenth of its packets lost.
 A client keeps 120 ms of audio in hand before the sound card, and more —
@@ -197,6 +215,7 @@ jitter.
 | Keep-alive, idle timeout | 2 s, 8 s |
 | Control, spectrum, audio lanes | 256, 4, 10 frames |
 | Subscriptions per client | 32 |
+| Questions awaiting the controller, per client | 64 |
 | State changes a client may be behind | 1024 |
 | Audio frame | 20 ms, 48 kHz mono |
 | Reconnect waits | 0.5 s doubling to 10 s, ±20 % |

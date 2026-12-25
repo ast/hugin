@@ -261,3 +261,70 @@ async fn a_client_keeps_trying_and_comes_back_when_the_engine_does() {
     let err = reconnect.connect(|_, _| {}).await.err().expect("let in");
     assert!(matches!(err, ClientError::EngineKeyChanged { .. }), "{err}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn no_question_is_left_without_an_answer_or_an_end() {
+    // A client that asks a thousand things before it reads one answer is
+    // either answered every one, in order, or let go for being too far
+    // behind. It is never left waiting for answers that will not come.
+    both(async |transport| {
+        let engine = TestEngine::start(transport, vec![Box::new(SimDriver)]);
+        let (mut client, _) = engine.connect("hasty").await;
+        const ASKED: u32 = 1000;
+        let mut let_go = false;
+        for req in 0..ASKED {
+            let sent = tokio::time::timeout(
+                Duration::from_secs(5),
+                client.send(&ClientMsg::Stats { req }),
+            )
+            .await
+            .unwrap_or_else(|_| panic!("could not ask question {req}"));
+            if sent.is_err() {
+                let_go = true;
+                break;
+            }
+        }
+        let mut answered = 0;
+        while answered < ASKED && !let_go {
+            match tokio::time::timeout(Duration::from_secs(5), client.recv()).await {
+                Ok(Ok(Some(ServerEvent::Msg(ServerMsg::Stats { req, .. })))) => {
+                    assert_eq!(req, answered, "answers come in the order asked");
+                    answered += 1;
+                }
+                Ok(Ok(Some(_))) => {}
+                Ok(Ok(None) | Err(_)) => let_go = true,
+                Err(_) => panic!("{answered} of {ASKED} answered, and then nothing"),
+            }
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_engine_asked_for_by_name_must_keep_its_key_wherever_it_is() {
+    // The engine first met under the name.
+    let first = TestEngine::start(Transport::Quic, Vec::new());
+    let (met, _) = Client::connect_named(&first.endpoint, "Shack", "by name", &first.net)
+        .await
+        .unwrap();
+    assert!(met.met_now());
+    let known = std::fs::read_to_string(&first.net.known_engines).unwrap();
+    assert!(known.starts_with("name:shack ed25519 "), "{known}");
+
+    // Another engine that takes the name, at an address never seen.
+    let other = TestEngine::start(Transport::Quic, Vec::new());
+    let err = Client::connect_named(&other.endpoint, "shack", "by name", &first.net)
+        .await
+        .err()
+        .expect("connected to another engine under the name");
+    let ClientError::EngineKeyChanged { engine, .. } = &err else {
+        panic!("{err}");
+    };
+    assert_eq!(engine, "shack");
+
+    // The first one again, were it to move, is still itself.
+    let (again, _) = Client::connect_named(&first.endpoint, "SHACK", "by name", &first.net)
+        .await
+        .unwrap();
+    assert!(!again.met_now());
+}

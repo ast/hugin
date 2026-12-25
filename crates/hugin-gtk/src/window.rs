@@ -398,6 +398,16 @@ impl Window {
                 .collect();
             engines.sort();
             for addr in &known {
+                // One remembered by its name is asked for by it.
+                if let Some(name) = KnownEngines::name_of(addr) {
+                    if !found
+                        .iter()
+                        .any(|engine| engine.name.eq_ignore_ascii_case(name))
+                    {
+                        engines.push((name.to_string(), name.to_string()));
+                    }
+                    continue;
+                }
                 let endpoint = format!("quic:{addr}");
                 // One that is found is listed by its name alone.
                 if !found
