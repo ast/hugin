@@ -1,0 +1,29 @@
+use crate::Fingerprint;
+use std::path::PathBuf;
+use thiserror::Error;
+
+#[derive(Debug, Error)]
+pub enum NetError {
+    #[error("{}: {source}", path.display())]
+    File {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+    #[error("{}: not a key made by hugin ({reason})", path.display())]
+    BadIdentity { path: PathBuf, reason: String },
+    #[error("not a public key: {0}")]
+    BadPublicKey(String),
+    #[error("{}, line {line}: {reason}", path.display())]
+    BadKnownEngines {
+        path: PathBuf,
+        line: usize,
+        reason: String,
+    },
+    #[error("the other end's certificate carries no Ed25519 key: {0}")]
+    BadCertificate(String),
+    #[error("the other end's key is {found}, not {expected}")]
+    KeyMismatch {
+        expected: Fingerprint,
+        found: Fingerprint,
+    },
+}

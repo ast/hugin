@@ -19,6 +19,7 @@ hugin-device = { path = "crates/hugin-device" }
 hugin-dev-sim = { path = "crates/hugin-dev-sim" }
 hugin-dev-airspy = { path = "crates/hugin-dev-airspy" }
 hugin-dev-airspyhf = { path = "crates/hugin-dev-airspyhf" }
+hugin-net = { path = "crates/hugin-net" }
 hugin-plugin-api = { path = "crates/hugin-plugin-api" }
 hugin-demod = { path = "crates/hugin-demod" }
 hugin-plugins = { path = "crates/hugin-plugins" }
@@ -52,6 +53,15 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tempfile = "3"
 thiserror = "2"
+# The network path (hugin-net): QUIC, and TLS with the keys hugin makes.
+# The same rustls and crypto as ureq brings, so there is one of each.
+base64 = "0.22"
+quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-aws-lc-rs"] }
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"] }
+rustls-pki-types = "1"
+webpki = { package = "rustls-webpki", version = "0.103", default-features = false, features = ["aws-lc-rs", "std"] }
+sha2 = "0.10"
 tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "macros", "sync", "signal", "time"] }
 tokio-util = { version = "0.7", features = ["codec"] }
 toml = "1"
