@@ -2,7 +2,9 @@
 
 SDR signal-monitoring program: a headless engine daemon (`hugind`) that does all
 DSP, and a GTK4 client (`hugin-gtk`) that shows spectrum/waterfall, plays audio
-and shows decoder output. They always talk over a socket (Unix or TCP).
+and shows decoder output. They always talk over a socket: a Unix socket on
+one machine, QUIC between machines. The protocol is written down in
+`docs/protocol.md`; keep it true.
 
 ## Build
 
@@ -17,6 +19,7 @@ build outside it.
     cargo run -p hugind -- --device airspy,lo=125000000   # an Airspy R2 behind an up-converter
     cargo run -p hugin-gtk                    # spectrum, waterfall, click to tune, audio
     cargo run -p hugin-ctl -- hello           # state snapshot; see --help for more
+    cargo run -p hugin-ctl -- engines         # engines that announce themselves; `-c NAME` reaches one
     cargo run -p hugin-ctl -- stats --seconds 1   # load of each DSP thread, drops
     cargo run -p hugin-ctl -- param               # the receiver's settings; `param gain 12`, `rate 2500000`
 
@@ -56,9 +59,10 @@ tools over ad-hoc scripts when checking a change against a running engine:
 - `measure_spectrum` — noise floor, peaks, level at given frequencies.
 - `stats`, `ping`, `benchmark` — the engine's own load, drops and latency.
 
-An engine on another machine: `hugind --listen tcp:0.0.0.0:7373 --announce`
-there (TCP is unauthenticated: only on a trusted network), and it appears in
-`engines` by its announced name. `RUST_LOG=hugin_engine=debug` turns on the
+An engine on another machine: `hugind --listen quic:0.0.0.0:7373 --announce`
+there (for now any client's key is let in: only on a trusted network), and
+it appears in `engines` by its announced name. `link` says how the network
+between is doing: round-trip time, packets lost, times reconnected. `RUST_LOG=hugin_engine=debug` turns on the
 engine's debug log.
 
 ## Client actions, keys and scripting
@@ -275,6 +279,9 @@ not depend on it. It fetches two things:
 
 - `hugin-types` — ids, `StreamTime`, parameter descriptions, plugin events. serde only.
 - `hugin-proto` — wire protocol: preamble, framing codec, control messages.
+- `hugin-net` — how the protocol is carried: lanes over a stream or over
+  QUIC (quinn, rustls), keys and fingerprints, the list of known engines.
+  Feature `testing` has a lossy UDP relay.
 - `hugin-buf` — `SharedBufferPool` (pooled, refcounted buffers) and `Doublemap` (a double-mapped ring, used by the spectrum's `Windower`).
 - `hugin-dsp` — filters, mixer, half-band decimator, resampler, `Ddc`, FFT `Analyzer`.
   Block stages implement `Stage` (slice in, append to `Vec` out). Filter design
@@ -294,7 +301,9 @@ not depend on it. It fetches two things:
   thread, one worker thread per channel, socket server.
 - `hugind` — daemon binary.
 - `hugin-client` — client connection library, no GTK. Feature `playback` adds
-  the jitter-buffered sound-card output (cpal) and Opus decoding.
+  the jitter-buffered sound-card output (cpal) and Opus decoding. `Reconnect`
+  keeps a client with its engine; feature `discovery` finds engines by the
+  names they announce (`EngineRef`, `Discovery`).
 - `hugin-gtk` — GTK4 client: OpenGL spectrum and waterfall in a `GtkGLArea`,
   one channel with mode and filter selectors and audio. Everything it can
   do is an action (see below). Widgets are GObject
@@ -321,12 +330,46 @@ not depend on it. It fetches two things:
   No GTK, no engine. See "Band plan" below.
 
 - `hugin-mcp` — MCP server (stdio) for measuring, benchmarking and debugging
-  engines: any number of them, by name, on Unix sockets or TCP, or found by
+  engines: any number of them, by name, on Unix sockets or QUIC, or found by
   mDNS. `Link` is one connection as an actor with a state mirror; `Registry`
   the engines known; `tools/` one file per tool; `measure/` pure measurement
   functions. The protocol layer (`rpc.rs`) is hand-written JSON-RPC.
 
 More crates are added per milestone (further hardware backends, decoders).
+
+## The network path
+
+`hugin-net` carries the protocol; `hugin-proto` knows no sockets.
+
+- What an engine sends goes in three lanes that do not wait for each
+  other (`Lanes`): control, spectrum, audio. Over a Unix socket they share
+  the stream; over QUIC control and spectrum are streams and audio is
+  datagrams. The engine's loop for a client (`connection.rs`) waits for no
+  socket: it fills the lanes with `try_send`. A full control lane ends the
+  connection; full media lanes drop and count. Keep it so: nothing on the
+  path to a client may be unbounded or awaited by the controller.
+- Every engine and client has an Ed25519 key (`Identity`), made on first
+  use. The client remembers each engine's (`KnownEngines`, as ssh does)
+  and refuses a changed one. TLS checks keys, never names or dates.
+  For now the engine admits any client key and logs it.
+- Both ends keep the link alive (2 s) and give up after 8 s of silence;
+  an engine that shuts down says so (`QuicCloser`). A client that means to
+  stay uses `Reconnect` (with `Backoff`), which stops only where trying
+  cannot help (`ClientError::is_final`). Subscriptions end with their
+  connection; `hugin-gtk` asks for its streams anew on every `Connected`.
+- An engine may be asked for by name (`EngineRef::Named`): looked up by
+  mDNS at every attempt (`hugin-client`, feature `discovery`).
+- Audio is placed by the stream time each packet carries
+  (`AudioTimeline`): lost packets are concealed by the decoder, late ones
+  are not played. The cushion before the sound card follows the measured
+  jitter (`JitterMeter`), 120 to 400 ms.
+- Tests: the engine's integration tests run over both transports
+  (`tests/support/test_engine.rs`, `both`); `tests/impaired.rs` puts a
+  lossy relay between (`hugin_net::testing::Relay`, seeded). Their clients
+  have a key and a `known_engines` of their own, never the user's: a test
+  must not touch `~/.config/hugin` or `~/.local/state/hugin`.
+  `scripts/gui-reconnect-test.sh [DIR]` kills and restarts an engine
+  under the client in a headless session, and sends it to another.
 
 ## Architecture rules
 

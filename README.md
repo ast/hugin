@@ -77,12 +77,22 @@ A running client can be driven from a script, over the session bus:
 
 ## An engine on another machine
 
-    hugind --device airspyhf --listen tcp:0.0.0.0:7373 --announce
-    hugin-gtk --connect tcp:HOST:7373
+    hugind --device airspyhf --listen quic:0.0.0.0:7373 --announce
+    hugin-ctl engines                  # those that announce themselves
+    hugin-gtk --connect NAME           # or --connect quic:HOST:7373
 
-TCP has no encryption or authentication: anyone who can reach the port
-controls the engine. Use it on a network you trust, or through a VPN.
-`--announce` makes the engine findable by mDNS.
+Between machines engine and client talk QUIC: encrypted, and each end
+with a key of its own, made on first use. A client remembers the key of
+every engine it meets (`~/.config/hugin/known_engines`) and refuses one
+that shows another key later, as ssh does. A client that loses its engine
+says so and connects again by itself when the engine is back; sound
+survives the odd lost packet.
+
+For now an engine lets in a client with any key, and whoever is let in
+controls the receiver: listen only on a network you trust, or through a
+VPN. `--announce` makes the engine findable by name (mDNS).
+
+The protocol is written down in `docs/protocol.md`.
 
 ## Command line and measuring
 

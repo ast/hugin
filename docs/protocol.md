@@ -1,0 +1,202 @@
+# The Hugin protocol, version 11
+
+How an engine (`hugind`) and its clients talk. The types are in
+`crates/hugin-proto`; how they are carried is in `crates/hugin-net`. This
+document says what is on the wire and what each end may rely on. Where it
+and the code differ, one of them is wrong: say which and mend it.
+
+A change to anything a peer can observe — a message, a field, a frame, a
+lane — is a new version: `hugin_proto::PROTO_VERSION`. Versions are not
+bridged. Engine and clients are of the same release.
+
+## Transports
+
+| Endpoint | Carried by | For |
+|---|---|---|
+| `unix:PATH` | a Unix stream socket | a client on the engine's machine |
+| `quic:HOST:PORT` | QUIC (UDP), TLS 1.3 | a client on another machine |
+
+The default port is 7373. There is no plain TCP: nothing crosses a network
+unencrypted or without each end knowing the other's key.
+
+A Unix socket is guarded by the file system (its directory is the user's
+own, mode 0700, or the service's with a group) and by nothing else.
+
+## Lanes
+
+What an engine sends a client goes in three lanes that do not wait for
+each other.
+
+| Lane | Carries | When the client is slow |
+|---|---|---|
+| control | answers, state changes | never dropped; 256 frames behind ends the connection |
+| spectrum | spectrum rows | rows are skipped, counted, and told of in one `Gap` before the next row that gets through |
+| audio | audio packets | packets are dropped and counted; the next one sent is flagged as following a hole |
+
+Over a **Unix socket** the three share the stream. Frames are written one
+at a time, control before audio before spectrum, so a write in progress is
+waited for whatever it carries.
+
+Over **QUIC**:
+
+- control is the bidirectional stream the client opens first;
+- spectrum is a unidirectional stream the engine opens, whose first byte
+  is `1`;
+- audio goes as QUIC datagrams, one frame each, unreliable and unordered.
+  An audio frame larger than the connection's datagram size (PCM is) goes
+  on a second unidirectional stream instead, whose first byte is `2`.
+
+A client sends only control, on its half of the control stream.
+
+The order of frames is the engine's within a lane and undefined between
+lanes: a `SubResult` may arrive after the first media of the subscription
+it answers.
+
+## Opening a connection
+
+1. *QUIC only.* The TLS handshake, ALPN `hugin`. Each end presents a
+   self-signed certificate around its Ed25519 key. What is verified is the
+   handshake's signature (the peer holds the key) and, by a client that
+   has met the engine before, that the key is the one remembered.
+   Certificate names, dates and authorities are not looked at.
+2. *QUIC only.* The client opens the control stream by writing on it; the
+   engine opens its two media streams.
+3. Each end writes a **preamble** on the control lane and reads the
+   other's: the four bytes `HUGN` and the version as a little-endian
+   `u16`. Another magic or another version ends the connection; both
+   numbers are in the error.
+4. The client sends `Hello { client_name }`.
+5. The engine answers `ServerHello::Welcome` with the client's id, the
+   engine's version, the state revision, a snapshot of the whole state and
+   the demodulators there are — or `ServerHello::Reject { reason }`, and
+   closes.
+
+Each step has five seconds.
+
+## Frames
+
+On a stream a frame is a `u32` little-endian length and that many bytes
+of body, at most 1 MiB. In a datagram it is the body alone.
+
+The body's first byte is its tag:
+
+- `0`, **control**: a `postcard`-encoded message (`ClientMsg` from a
+  client, `ServerMsg` from the engine; `Hello` and `ServerHello` first).
+- `1`, **media**: a 16-byte header and a payload.
+
+The media header, little-endian:
+
+| Bytes | Field | |
+|---|---|---|
+| 4 | `sub` | the subscription the frame belongs to, as the client numbered it |
+| 8 | `t` | stream time of the frame's first sample, in microseconds on the sample clock |
+| 2 | `flags` | bit 0: the stream has a hole before this frame |
+| 1 | `kind` | `1` spectrum, `2` audio |
+| 1 | `level` | audio: the level of the signal listened to, in 0.75 dB steps below full scale (`255` is 0 dBFS); `0` for none told |
+
+A spectrum payload is a `SpectrumFrame`. An audio payload is 20 ms of
+48 kHz mono: 16-bit little-endian PCM, or one Opus packet. The first frame
+of an audio subscription has the hole flag set.
+
+## Messages
+
+From a client (`ClientMsg`):
+
+| Message | Answered by |
+|---|---|
+| `Cmd { req, cmd }` | `CmdResult { req, result }`, and a `State` to everyone if it changed anything |
+| `Subscribe { sub, spec }`, `UpdateSub { sub, spec }` | `SubResult { sub, result }`; then media with that `sub` |
+| `Unsubscribe { sub }` | nothing |
+| `Ping(u64)` | `Pong` with the same number, from the connection's own task |
+| `Stats { req }` | `Stats { req, stats }`, from the controller |
+
+From the engine (`ServerMsg`): `CmdResult`, `State { rev, origin, change }`,
+`SubResult`, `Gap { sub, missed }`, `Stats`, `Pong`, and `Plugin { sub,
+event }` (reserved for decoders).
+
+A `Command` is an absolute set (`SetCenter(f64)`, never "up by"): open,
+close, start and stop the receiver, its centre, rate and settings, the
+spectrum's configuration, create and remove channels and their frequency,
+demodulator and settings, and the receiver's location. The list is
+`command.rs`.
+
+State is the engine's alone. Every change is broadcast to every client as
+`State` with a revision that grows by one, and `origin` names the client
+whose command caused it. A client that has fallen 1024 changes behind is
+disconnected: changes cannot be skipped, and a new connection begins from
+a fresh snapshot.
+
+A client may hold 32 subscriptions. A spectrum subscription names a
+frequency range, a number of bins and which of max, average and min it
+wants; an audio subscription names a channel and a codec.
+
+## Identity and trust
+
+Every engine and every client has an Ed25519 key, made the first time it
+is needed and kept in a file readable by its owner alone:
+`~/.local/state/hugin/identity.key`, or `$STATE_DIRECTORY/identity.key`
+for an engine run as a service. A key is written `ed25519 BASE64`; its
+fingerprint is `SHA256:` and the unpadded base64 of the SHA-256 of its 32
+bytes.
+
+A client keeps the key of each engine it has met in
+`~/.config/hugin/known_engines`, one `HOST:PORT ed25519 BASE64` per line.
+An engine met for the first time under an address is remembered. One that
+shows another key than the one remembered is refused, and the user is
+told both fingerprints and which line to remove if the new key is right.
+
+In this version an engine admits a client with any key and logs its
+fingerprint. Which keys may connect, and what each may do, is the next
+version's.
+
+An engine may announce itself by mDNS as `_hugin._udp.local.` with the TXT
+records `proto` (this version), `version` (the release) and `fp` (its
+key's fingerprint). What is announced is a hint for finding the engine and
+for a person to compare; only the key seen in the handshake is trusted.
+
+## Staying alive, and ending
+
+*QUIC.* Each end sends a keep-alive every two seconds and takes the other
+for gone after eight seconds of silence. An engine that shuts down closes
+its connections with the reason as text, so that clients know at once; one
+that vanishes is noticed by the silence. Either way the client is told
+why in words.
+
+*Unix.* The socket's own end is the end.
+
+A client that means to stay connects again: after half a second, then
+twice as long each time up to ten seconds, each wait off by up to a fifth
+either way. An engine asked for by name is looked up again at every
+attempt. Subscriptions do not outlive a connection: the client takes the
+new snapshot and asks for its streams anew. It stops trying only where
+trying cannot help: another protocol version, another key than
+remembered, or a `Reject`.
+
+## Audio over a lossy link
+
+Datagrams are lost, duplicated and reordered. A client places each audio
+frame by its `t`: the next one in time is played; where one or a few are
+missing the decoder fills their 20 ms from what went before; a frame whose
+place is past is not played; a hole of more than five frames, or a frame
+with the hole flag, begins the stream anew. What is played is as long as
+the time it covers.
+
+The engine's Opus encoder is told to expect a tenth of its packets lost.
+A client keeps 120 ms of audio in hand before the sound card, and more —
+up to 400 ms — the more unevenly frames arrive, measured as RTP measures
+jitter.
+
+## Numbers
+
+| | |
+|---|---|
+| Protocol version | 11 |
+| Default port | 7373/udp |
+| Largest frame | 1 MiB |
+| Handshake steps | 5 s each |
+| Keep-alive, idle timeout | 2 s, 8 s |
+| Control, spectrum, audio lanes | 256, 4, 10 frames |
+| Subscriptions per client | 32 |
+| State changes a client may be behind | 1024 |
+| Audio frame | 20 ms, 48 kHz mono |
+| Reconnect waits | 0.5 s doubling to 10 s, ±20 % |
