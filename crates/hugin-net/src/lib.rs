@@ -5,16 +5,37 @@
 //! the first time it is needed. A client remembers the key of each engine
 //! it has met (`KnownEngines`), as ssh remembers hosts.
 
+mod client_conn;
 mod fingerprint;
+mod frame_reader;
 mod identity;
 mod known;
 mod known_engines;
+mod lanes;
+mod link;
+mod link_stats;
 mod net_error;
+mod peer;
 mod public_key;
+mod quic_config;
+mod quic_listener;
+mod server_conn;
+mod tls;
+mod trust;
 
+pub use client_conn::ClientConn;
 pub use fingerprint::Fingerprint;
+pub use frame_reader::FrameReader;
 pub use identity::Identity;
 pub use known::Known;
 pub use known_engines::KnownEngines;
+pub use lanes::Lanes;
+pub use link::Link;
+pub use link_stats::LinkStats;
 pub use net_error::NetError;
+pub use peer::Peer;
 pub use public_key::PublicKey;
+pub use quic_config::{HANDSHAKE_TIMEOUT, IDLE_TIMEOUT};
+pub use quic_listener::QuicListener;
+pub use server_conn::ServerConn;
+pub use trust::Trust;

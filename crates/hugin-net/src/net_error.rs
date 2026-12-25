@@ -1,4 +1,6 @@
 use crate::Fingerprint;
+use hugin_proto::ProtoError;
+use std::net::SocketAddr;
 use std::path::PathBuf;
 use thiserror::Error;
 
@@ -26,4 +28,19 @@ pub enum NetError {
         expected: Fingerprint,
         found: Fingerprint,
     },
+    #[error("could not listen on {addr}: {source}")]
+    Bind {
+        addr: SocketAddr,
+        source: std::io::Error,
+    },
+    #[error("could not reach the engine at {addr}: {reason}")]
+    Connect { addr: String, reason: String },
+    #[error("gave up waiting for {0}")]
+    Timeout(&'static str),
+    #[error("the connection ended: {0}")]
+    Closed(String),
+    #[error("could not set up encryption: {0}")]
+    Tls(String),
+    #[error(transparent)]
+    Proto(#[from] ProtoError),
 }

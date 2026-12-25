@@ -49,6 +49,18 @@ impl Frame {
         }
     }
 
+    /// The frame as it travels where the transport keeps packets apart
+    /// by itself (a QUIC datagram): the body, with no length before it.
+    pub fn to_datagram(&self) -> Bytes {
+        let mut body = BytesMut::with_capacity(self.body_len());
+        self.write_body(&mut body);
+        body.freeze()
+    }
+
+    pub fn from_datagram(datagram: Bytes) -> Result<Frame, ProtoError> {
+        Frame::from_body(datagram)
+    }
+
     pub(crate) fn from_body(mut body: Bytes) -> Result<Frame, ProtoError> {
         if body.is_empty() {
             return Err(ProtoError::EmptyFrame);
