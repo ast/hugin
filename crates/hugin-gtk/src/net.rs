@@ -1,7 +1,9 @@
 //! The connection to the engine, on a thread of its own so that the GTK main
 //! loop never waits for the network.
 
-use hugin_client::{AudioDecoder, AudioSink, NetConfig, Reconnect, ServerEvent};
+use hugin_client::{
+    AudioDecoder, AudioSink, AudioTimeline, JitterMeter, NetConfig, Reconnect, ServerEvent,
+};
 use hugin_proto::{
     AudioCodec, ClientMsg, Endpoint, MediaHeader, MediaKind, ServerMsg, SpectrumFrame, Welcome,
 };
@@ -80,6 +82,11 @@ pub fn spawn(
                     None => None,
                 };
                 let mut samples = Vec::new();
+                // How evenly the packets come: what the cushion before the
+                // sound card follows.
+                let mut meter = JitterMeter::new();
+                let mut cushion_ms = *JitterMeter::CUSHION_MS.start();
+                let mut packets = 0u32;
                 // The strongest level of the packets since the last was
                 // told, and how many they are.
                 let mut level: Option<f32> = None;
@@ -114,6 +121,8 @@ pub fn spawn(
                     if let Some((decoder, _)) = audio.as_mut() {
                         decoder.reset();
                     }
+                    // Begun anew with every connection.
+                    let mut timeline = AudioTimeline::new();
                     let _ = to_ui.try_send(UiEvent::Connected(Box::new(welcome)));
                     let since = Instant::now();
 
@@ -172,12 +181,18 @@ pub fn spawn(
                                             if header.sub == AUDIO_SUB
                                                 && let Some((decoder, sink)) = audio.as_mut()
                                             {
-                                                if header.flags & MediaHeader::FLAG_DISCONTINUITY != 0 {
-                                                    decoder.reset();
-                                                }
+                                                let hole = header.flags & MediaHeader::FLAG_DISCONTINUITY != 0;
+                                                meter.packet(header.t, Instant::now());
                                                 samples.clear();
-                                                decoder.decode(&payload, &mut samples);
+                                                timeline.push(header.t, hole, &payload, decoder, &mut samples);
                                                 sink.push(&samples);
+                                                // Once a second: more in hand when packets
+                                                // come unevenly, less when they do not.
+                                                packets += 1;
+                                                if packets.is_multiple_of(50) && meter.cushion_ms().abs_diff(cushion_ms) >= 10 {
+                                                    cushion_ms = meter.cushion_ms();
+                                                    sink.set_cushion_ms(cushion_ms);
+                                                }
                                             }
                                         }
                                     },

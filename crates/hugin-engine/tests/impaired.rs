@@ -57,8 +57,11 @@ impl Impaired {
         Endpoint::Quic(self.relay.addr().to_string())
     }
 
+    /// Connects as a client that means to stay does: on a bad link a
+    /// handshake may be lost altogether, and is then made again.
     async fn connect(&self, name: &str) -> Client {
-        Client::connect_with(&self.endpoint(), name, &self.engine.net)
+        Reconnect::new(self.endpoint(), name, self.engine.net.clone())
+            .connect(|_, _| {})
             .await
             .unwrap()
             .0
@@ -227,4 +230,72 @@ async fn a_client_comes_back_when_the_link_does() {
             break;
         }
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn lost_audio_packets_leave_no_hole_in_what_is_played() {
+    use hugin_client::{AudioDecoder, AudioTimeline};
+    use hugin_proto::MediaHeader;
+
+    let link = Impaired::start(Impairment::loss(0.05)).await;
+    let mut client = link.connect("listener").await;
+    let spec = StreamSpec::Audio {
+        channel: link.channel,
+        codec: OPUS,
+    };
+    client
+        .send(&ClientMsg::Subscribe { sub: 1, spec })
+        .await
+        .unwrap();
+
+    let mut decoder = AudioDecoder::new(OPUS).unwrap();
+    let mut timeline = AudioTimeline::new();
+    let mut played: Vec<f32> = Vec::new();
+    let (mut first, mut last) = (None, 0u64);
+    let started = Instant::now();
+    while started.elapsed() < Duration::from_secs(6) {
+        let Ok(event) = tokio::time::timeout(Duration::from_millis(200), client.recv()).await
+        else {
+            continue;
+        };
+        if let Some(ServerEvent::Media(header, payload)) = event.unwrap()
+            && header.kind == MediaKind::Audio
+        {
+            let hole = header.flags & MediaHeader::FLAG_DISCONTINUITY != 0;
+            // Only the stream's own start is a new beginning here.
+            assert_eq!(hole, first.is_none(), "the engine itself dropped audio");
+            first.get_or_insert(header.t.as_micros());
+            last = last.max(header.t.as_micros());
+            timeline.push(header.t, hole, &payload, &mut decoder, &mut played);
+        }
+    }
+    assert!(
+        timeline.concealed() >= 5,
+        "only {} packets were lost",
+        timeline.concealed()
+    );
+
+    // As much sound as the time from the first packet to the last, to
+    // the sample: nothing shortened by what was lost.
+    let span_us = last - first.unwrap() + 20_000;
+    assert_eq!(played.len() as u64, span_us * 48 / 1000);
+    // And what was lost is not silence, where the station was there all
+    // along. Only where several packets in a row are gone does the
+    // decoder let the sound die away, and that is rare at this loss.
+    let rms =
+        |block: &[f32]| (block.iter().map(|x| x * x).sum::<f32>() / block.len() as f32).sqrt();
+    let heard = &played[4800..];
+    let overall = rms(heard);
+    assert!(overall > 0.01, "nothing was heard: {overall}");
+    let silent = heard
+        .as_chunks::<960>()
+        .0
+        .iter()
+        .filter(|block| rms(&block[..]) < overall * 0.05)
+        .count() as u64;
+    assert!(
+        silent * 2 <= timeline.concealed(),
+        "{silent} silent stretches for {} lost packets",
+        timeline.concealed()
+    );
 }

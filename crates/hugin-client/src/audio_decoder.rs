@@ -34,6 +34,33 @@ impl AudioDecoder {
 
     /// Appends the decoded samples of one frame to `out`. A frame that
     /// cannot be decoded adds nothing.
+    /// One packet's worth of samples: 20 ms.
+    const PACKET: usize = Self::SAMPLE_RATE as usize / 50;
+
+    /// Appends 20 ms in place of a packet that did not come: for Opus
+    /// what the decoder expects from what went before, for PCM silence.
+    pub fn conceal(&mut self, out: &mut Vec<f32>) {
+        self.fill_in(&[], false, out);
+    }
+
+    /// Appends 20 ms in place of the packet lost just before `next`,
+    /// from what `next` carries of it if it carries anything, and
+    /// otherwise as `conceal` does. `next` itself is still to be decoded.
+    pub fn recover(&mut self, next: &[u8], out: &mut Vec<f32>) {
+        self.fill_in(next, true, out);
+    }
+
+    fn fill_in(&mut self, packet: &[u8], fec: bool, out: &mut Vec<f32>) {
+        let start = out.len();
+        out.resize(start + Self::PACKET, 0.0);
+        if let AudioDecoder::Opus(decoder) = self {
+            let made = decoder.decode_float(packet, &mut out[start..], fec);
+            if made.ok() != Some(Self::PACKET) {
+                out[start..].fill(0.0);
+            }
+        }
+    }
+
     pub fn decode(&mut self, payload: &[u8], out: &mut Vec<f32>) {
         match self {
             AudioDecoder::Pcm16 => crate::pcm::decode_pcm16(payload, out),
@@ -97,5 +124,39 @@ mod tests {
         };
         assert_eq!(after_old(true), fresh);
         assert_ne!(after_old(false), fresh, "the test would not notice");
+    }
+
+    #[test]
+    fn a_lost_packet_is_made_up_from_what_went_before() {
+        let codec = AudioCodec::Opus { bitrate: 32_000 };
+        let mut stream = encoder();
+        let mut decoder = AudioDecoder::new(codec).unwrap();
+        let mut out = Vec::new();
+        let mut phase = 0.0f32;
+        for _ in 0..10 {
+            let tone: Vec<f32> = (0..FRAME)
+                .map(|_| {
+                    phase += 0.13;
+                    phase.sin() * 0.5
+                })
+                .collect();
+            out.clear();
+            decoder.decode(&encoded(&mut stream, &tone), &mut out);
+        }
+        out.clear();
+        decoder.conceal(&mut out);
+        assert_eq!(out.len(), FRAME);
+        // Not silence: the tone goes on.
+        let rms = (out.iter().map(|x| x * x).sum::<f32>() / FRAME as f32).sqrt();
+        assert!(rms > 0.1, "{rms}");
+    }
+
+    #[test]
+    fn pcm_has_nothing_to_make_a_lost_packet_from() {
+        let mut decoder = AudioDecoder::new(AudioCodec::Pcm16).unwrap();
+        let mut out = vec![0.3];
+        decoder.conceal(&mut out);
+        assert_eq!(out.len(), 1 + FRAME);
+        assert!(out[1..].iter().all(|&sample| sample == 0.0));
     }
 }

@@ -9,7 +9,9 @@ use anyhow::{Context, Result, anyhow, bail};
 use bandplan::BandplanAction;
 use clap::{Parser, Subcommand};
 use data::DataAction;
-use hugin_client::{AudioDecoder, AudioOutput, Client, ServerEvent, write_wav};
+use hugin_client::{
+    AudioDecoder, AudioOutput, AudioTimeline, Client, JitterMeter, ServerEvent, write_wav,
+};
 use hugin_proto::WindowKind;
 use hugin_proto::{
     AudioCodec, ChannelConfig, ChannelState, ClientMsg, Command, Endpoint, EngineStats, MediaKind,
@@ -650,6 +652,9 @@ async fn listen(
 
     let deadline = seconds.map(|s| Instant::now() + Duration::from_secs_f64(s.max(0.0)));
     let (mut samples, mut packets) = (Vec::new(), 0u64);
+    let mut timeline = AudioTimeline::new();
+    let mut meter = JitterMeter::new();
+    let mut cushion_ms = *JitterMeter::CUSHION_MS.start();
     // The level of the signal, as the engine told it last.
     let mut level = None;
     while deadline.is_none_or(|deadline| Instant::now() < deadline) {
@@ -668,13 +673,16 @@ async fn listen(
                 if header.sub == SUB && header.kind == MediaKind::Audio =>
             {
                 level = header.level_dbfs().or(level);
-                if header.flags & hugin_proto::MediaHeader::FLAG_DISCONTINUITY != 0 {
-                    decoder.reset();
-                }
+                let hole = header.flags & hugin_proto::MediaHeader::FLAG_DISCONTINUITY != 0;
+                meter.packet(header.t, std::time::Instant::now());
                 samples.clear();
-                decoder.decode(&payload, &mut samples);
+                timeline.push(header.t, hole, &payload, &mut decoder, &mut samples);
                 sink.push(&samples);
                 packets += 1;
+                if packets.is_multiple_of(50) && meter.cushion_ms().abs_diff(cushion_ms) >= 10 {
+                    cushion_ms = meter.cushion_ms();
+                    sink.set_cushion_ms(cushion_ms);
+                }
             }
             _ => {}
         }
@@ -683,6 +691,13 @@ async fn listen(
     println!(
         "played {packets} packets; sound card asked {} times; {underruns} underruns, {overflows} overflows",
         sink.callbacks()
+    );
+    println!(
+        "{} packets lost on the way and filled in, {} came too late; \
+         arrival uneven by {:.1} ms, {cushion_ms} ms kept in hand",
+        timeline.concealed(),
+        timeline.late(),
+        meter.jitter_ms()
     );
     if let Some(dbfs) = level {
         println!("signal level {dbfs:.1} dBFS");

@@ -48,7 +48,9 @@ impl JitterBuffer {
     pub fn new(sample_rate: u32) -> JitterBuffer {
         let samples = |seconds: f64| (seconds * sample_rate as f64) as usize;
         JitterBuffer {
-            queue: VecDeque::with_capacity(samples(Self::LIMIT_S) + samples(Self::TARGET_S)),
+            // Room for the largest cushion there may be, so that nothing
+            // is allocated where the sound card is served.
+            queue: VecDeque::with_capacity(2 * samples(Self::LIMIT_S) + samples(Self::TARGET_S)),
             sample_rate: sample_rate as f32,
             target: samples(Self::TARGET_S),
             limit: samples(Self::LIMIT_S),
@@ -65,6 +67,21 @@ impl JitterBuffer {
     }
 
     /// Adds audio that arrived from the network.
+    /// Sets how much is kept in hand before playing, in milliseconds,
+    /// within `JitterMeter::CUSHION_MS`. What is queued is not touched:
+    /// playback drifts to the new delay as it corrects any other.
+    pub fn set_target_ms(&mut self, ms: u32) {
+        let bounds = crate::JitterMeter::CUSHION_MS;
+        let ms = ms.clamp(*bounds.start(), *bounds.end());
+        let headroom = self.limit - self.target;
+        self.target = (ms as f32 * self.sample_rate / 1000.0) as usize;
+        self.limit = self.target + headroom;
+    }
+
+    pub fn target_ms(&self) -> u32 {
+        (self.target as f32 * 1000.0 / self.sample_rate).round() as u32
+    }
+
     pub fn push(&mut self, samples: &[f32]) {
         self.queue.extend(samples);
         if self.queue.len() > self.limit {
@@ -345,5 +362,31 @@ mod tests {
         let silent = played.iter().position(|&x| x != 0.0).unwrap() - 1;
         let sent = tone(0, played.len());
         assert_eq!(played[silent + FADE..], sent[FADE..played.len() - silent]);
+    }
+
+    #[test]
+    fn a_larger_cushion_is_waited_for_before_playing() {
+        let mut buffer = JitterBuffer::new(48_000);
+        buffer.set_target_ms(200);
+        let mut out = [1.0f32; 480];
+        // 150 ms: enough for the usual cushion, not for this one.
+        buffer.push(&vec![0.5; 7200]);
+        buffer.pop(&mut out);
+        assert!(out.iter().all(|&sample| sample == 0.0));
+        buffer.push(&vec![0.5; 2400]);
+        buffer.pop(&mut out);
+        assert!(out.iter().any(|&sample| sample != 0.0));
+        // And more than the old limit may then wait without being cut.
+        buffer.push(&vec![0.5; 12_000]);
+        assert_eq!(buffer.overflows(), 0);
+    }
+
+    #[test]
+    fn the_cushion_is_kept_within_its_bounds() {
+        let mut buffer = JitterBuffer::new(48_000);
+        buffer.set_target_ms(5);
+        assert_eq!(buffer.target_ms(), 120);
+        buffer.set_target_ms(5000);
+        assert_eq!(buffer.target_ms(), 400);
     }
 }

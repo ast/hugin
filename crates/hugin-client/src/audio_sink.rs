@@ -12,6 +12,8 @@ pub(crate) struct Shared {
     pub(crate) pushing: Mutex<()>,
     /// Volume as the bits of an `f32`.
     pub(crate) volume: AtomicU32,
+    /// How much to keep in hand before playing, in milliseconds.
+    pub(crate) cushion_ms: AtomicU32,
     /// Times the sound card has asked for audio.
     pub(crate) callbacks: AtomicU64,
     /// Times playback ran out of audio, as the callback last counted.
@@ -47,6 +49,12 @@ impl AudioSink {
     }
 
     /// Linear gain; 1.0 plays the audio as the engine delivered it.
+    /// Sets how much audio is kept in hand before it is played, in
+    /// milliseconds: more for a link whose packets come unevenly.
+    pub fn set_cushion_ms(&self, ms: u32) {
+        self.shared.cushion_ms.store(ms, Ordering::Relaxed);
+    }
+
     pub fn set_volume(&self, volume: f32) {
         self.shared
             .volume

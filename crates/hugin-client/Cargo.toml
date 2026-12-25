@@ -10,6 +10,7 @@ playback = ["dep:cpal", "dep:opus"]
 
 [dependencies]
 hugin-proto.workspace = true
+hugin-types.workspace = true
 hugin-net.workspace = true
 bytes.workspace = true
 fastrand.workspace = true

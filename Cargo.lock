@@ -1063,6 +1063,7 @@ dependencies = [
  "futures-util",
  "hugin-net",
  "hugin-proto",
+ "hugin-types",
  "opus",
  "tempfile",
  "thiserror 2.0.21",

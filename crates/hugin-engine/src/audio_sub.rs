@@ -11,6 +11,9 @@ const MAX_OPUS_PACKET: usize = 1500;
 
 const OPUS_BITRATES: std::ops::RangeInclusive<u32> = 6_000..=128_000;
 
+/// The share of packets the Opus encoder is told to expect lost.
+const EXPECTED_LOSS_PERCENT: i32 = 10;
+
 enum Encoder {
     Pcm16,
     Opus(opus::Encoder),
@@ -39,6 +42,14 @@ impl Encoder {
                 encoder
                     .set_bitrate(opus::Bitrate::Bits(bitrate as i32))
                     .map_err(|err| format!("could not set the Opus bit rate: {err}"))?;
+                // Over a network packets are lost. The encoder is told to
+                // expect it, and leans less on the packet before; where
+                // its mode allows it also sends, with each packet, a
+                // coarse copy of the one before.
+                encoder
+                    .set_inband_fec(true)
+                    .and_then(|()| encoder.set_packet_loss_perc(EXPECTED_LOSS_PERCENT))
+                    .map_err(|err| format!("could not prepare Opus for packet loss: {err}"))?;
                 Ok(Encoder::Opus(encoder))
             }
         }
@@ -82,7 +93,10 @@ impl AudioSub {
     ) -> Result<(AudioSub, SubInfo), String> {
         let mut encoder = Encoder::new(codec)?;
         let task = tokio::spawn(async move {
-            let mut gap = false;
+            // The first packet is marked as owing nothing to what came
+            // before: the client may just have listened to another
+            // channel on the same clock.
+            let mut gap = true;
             loop {
                 let packet = match packets.recv().await {
                     Ok(packet) => packet,

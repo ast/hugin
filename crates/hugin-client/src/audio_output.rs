@@ -45,6 +45,7 @@ impl AudioOutput {
             ring: SampleRing::new(rate as usize),
             pushing: Mutex::new(()),
             volume: AtomicU32::new(1.0f32.to_bits()),
+            cushion_ms: AtomicU32::new(0),
             callbacks: AtomicU64::new(0),
             underruns: AtomicU64::new(0),
             overflows: AtomicU64::new(0),
@@ -55,6 +56,9 @@ impl AudioOutput {
         let for_errors = Arc::clone(&shared);
         // The callback's own: nothing here is shared, so nothing is locked.
         let mut jitter = JitterBuffer::new(rate);
+        for_callback
+            .cushion_ms
+            .store(jitter.target_ms(), Ordering::Relaxed);
         let mut mono = [0.0f32; 1024];
         let mut gain = 1.0f32;
 
@@ -63,6 +67,10 @@ impl AudioOutput {
                 config,
                 move |data: &mut [f32], _: &cpal::OutputCallbackInfo| {
                     for_callback.callbacks.fetch_add(1, Ordering::Relaxed);
+                    let cushion_ms = for_callback.cushion_ms.load(Ordering::Relaxed);
+                    if cushion_ms != jitter.target_ms() {
+                        jitter.set_target_ms(cushion_ms);
+                    }
                     // What has arrived since the last time.
                     loop {
                         let count = for_callback.ring.pop(&mut mono);

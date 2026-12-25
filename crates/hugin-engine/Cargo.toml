@@ -28,7 +28,7 @@ tracing.workspace = true
 [dev-dependencies]
 hugin-dev-sim.workspace = true
 hugin-plugins.workspace = true
-hugin-client.workspace = true
+hugin-client = { workspace = true, features = ["playback"] }
 hugin-net = { workspace = true, features = ["testing"] }
 tempfile.workspace = true
 
