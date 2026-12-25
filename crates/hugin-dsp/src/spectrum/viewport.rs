@@ -251,7 +251,10 @@ mod tests {
             );
             let sum = total(&bins);
             let plain: f64 = bins.iter().map(|&p| p as f64).sum();
-            assert!((sum - plain).abs() <= plain * 1e-6, "{len}: {sum} != {plain}");
+            assert!(
+                (sum - plain).abs() <= plain * 1e-6,
+                "{len}: {sum} != {plain}"
+            );
         }
     }
 

@@ -233,8 +233,8 @@ mod tests {
     fn carrier(size: usize, bin_from_dc: isize) -> Vec<Complex32> {
         (0..size)
             .map(|n| {
-                let turns = (bin_from_dc * n as isize).rem_euclid(size as isize) as f64
-                    / size as f64;
+                let turns =
+                    (bin_from_dc * n as isize).rem_euclid(size as isize) as f64 / size as f64;
                 let (im, re) = (std::f64::consts::TAU * turns).sin_cos();
                 Complex32::new(re as f32, im as f32)
             })
@@ -259,8 +259,7 @@ mod tests {
             // Levels are right for what is spread over bins (noise), so a
             // carrier in one bin reads low by the window's coherent gain
             // over its power: 1.76 dB with Hann.
-            let coherent: f64 =
-                (0..size).map(|n| window.value(n, size)).sum::<f64>() / size as f64;
+            let coherent: f64 = (0..size).map(|n| window.value(n, size)).sum::<f64>() / size as f64;
             let incoherent: f64 = (0..size)
                 .map(|n| window.value(n, size).powi(2))
                 .sum::<f64>()

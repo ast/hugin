@@ -7,6 +7,7 @@ mod conditions_section;
 mod display_section;
 mod panel_action;
 mod plan_section;
+mod rate_label;
 mod receiver_section;
 
 pub use panel_action::PanelAction;

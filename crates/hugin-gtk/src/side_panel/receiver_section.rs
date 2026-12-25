@@ -2,6 +2,7 @@
 //! hardware offers.
 
 use super::panel_action::{ActionHandler, PanelAction};
+use super::rate_label::rate_label;
 use crate::param_group::{ParamGroup, row};
 use gtk::glib;
 use gtk::prelude::*;
@@ -160,10 +161,7 @@ impl ReceiverSection {
 
         let rates = device.map_or(Vec::new(), |device| device.sample_rates.clone());
         if *imp.sample_rates.borrow() != rates {
-            let labels: Vec<String> = rates
-                .iter()
-                .map(|rate| format!("{} kS/s", rate / 1e3))
-                .collect();
+            let labels: Vec<String> = rates.iter().map(|&rate| rate_label(rate)).collect();
             let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
             imp.sample_rate_names
                 .splice(0, imp.sample_rate_names.n_items(), &labels);

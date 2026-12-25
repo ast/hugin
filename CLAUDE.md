@@ -14,12 +14,15 @@ build outside it.
     cargo clippy --workspace --all-targets        # kept free of warnings
     cargo run -p hugind -- --device sim       # engine with the simulated receiver
     cargo run -p hugind -- --device airspyhf  # engine with an Airspy HF+
+    cargo run -p hugind -- --device airspy,lo=125000000   # an Airspy R2 behind an up-converter
     cargo run -p hugin-gtk                    # spectrum, waterfall, click to tune, audio
     cargo run -p hugin-ctl -- hello           # state snapshot; see --help for more
     cargo run -p hugin-ctl -- stats --seconds 1   # load of each DSP thread, drops
+    cargo run -p hugin-ctl -- param               # the receiver's settings; `param gain 12`, `rate 2500000`
 
 Hardware tests are ignored by default:
-`cargo test -p hugin-dev-airspyhf -- --ignored` needs an Airspy HF+ that no
+`cargo test -p hugin-dev-airspyhf -- --ignored` (`-p hugin-dev-airspy` for
+the R2) needs the receiver on USB, one that no
 other program (including a running `hugind`) has open.
 
 Outside direnv: `nix develop -c cargo test --workspace`.
@@ -164,6 +167,16 @@ list, a script): `Window::tune_to`. The rule, from `retune.rs`:
   moved for the frequency, the view stays on the frequency and does not
   follow the receiver.
 
+A receiver behind a frequency converter is opened with `lo=HZ` among its
+arguments, whatever the driver (`airspy,lo=125000000`). The controller
+takes `lo` out and wraps what the driver opened in `Converted`
+(`hugin-device`): from there on every frequency in the engine, the
+protocol and the clients is the antenna's, and nothing else knows of the
+converter. `center=` beside `lo=` is the antenna's too. The setting
+`converter_lo` corrects the oscillator while it runs, keeping the antenna
+frequency. Only a converter that adds its oscillator is handled, not one
+that mirrors the band.
+
 Moving the receiver by itself (`center`, `center-here`) still takes the
 view along by as much as the receiver moved.
 
@@ -270,6 +283,9 @@ not depend on it. It fetches two things:
 - `hugin-device` — `Driver` / `Receiver` / `IqSink` traits for receiver backends.
 - `hugin-dev-sim` — simulated receiver with a scene of test signals.
 - `hugin-dev-airspyhf` — Airspy HF+ through libairspyhf (hand-written FFI, pkg-config).
+- `hugin-dev-airspy` — Airspy R2 and Mini through libairspy, likewise. The
+  library hands over complex floats; `Gain` (one setting, or stage by
+  stage) is worked out apart from the device, with tests.
 - `hugin-plugin-api` — `Demodulator` trait and the plugin `Registry`.
 - `hugin-demod` — AM, USB, LSB and CW demodulators, each with its channel filter,
   a `shape` setting (sharp/normal/soft) and filter presets.

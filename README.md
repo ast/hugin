@@ -10,7 +10,9 @@ machine or on another one.
 
 ## What it does
 
-- **Receivers:** Airspy HF+ (through libairspyhf), and a simulated receiver
+- **Receivers:** Airspy HF+ (through libairspyhf), Airspy R2 and Mini
+  (through libairspy; `lo=HZ` puts any receiver behind an up-converter, so
+  that all frequencies are the antenna's), and a simulated receiver
   with a band of test signals, so that everything can be tried and tested
   without hardware.
 - **Spectrum and waterfall** drawn on the GPU, from one long FFT (262144
@@ -31,11 +33,12 @@ machine or on another one.
 ## Building
 
 The dev shell in `flake.nix` (loaded by direnv, or `nix develop`) provides
-the toolchain and the system libraries: GTK 4, libairspyhf, ALSA and Opus.
+the toolchain and the system libraries: GTK 4, libairspy, libairspyhf, ALSA and Opus.
 
     cargo test --workspace
     cargo run -p hugind -- --device sim         # engine with the simulated receiver
     cargo run -p hugind -- --device airspyhf    # engine with an Airspy HF+
+    cargo run -p hugind -- --device airspy,lo=125000000   # an Airspy R2 behind a 125 MHz up-converter
     cargo run -p hugin-gtk                      # the client
 
 Engine and client must be built from the same version: the protocol between

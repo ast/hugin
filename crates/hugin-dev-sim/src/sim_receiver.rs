@@ -7,7 +7,17 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-const SAMPLE_RATES: [f64; 4] = [192_000.0, 384_000.0, 768_000.0, 2_400_000.0];
+/// The rates of an Airspy HF+, an RTL-SDR and an Airspy R2, so that the
+/// engine can be loaded as each would load it.
+const SAMPLE_RATES: [f64; 7] = [
+    192_000.0,
+    384_000.0,
+    768_000.0,
+    2_400_000.0,
+    2_500_000.0,
+    6_000_000.0,
+    10_000_000.0,
+];
 const DEFAULT_RATE: f64 = 768_000.0;
 const FREQ_RANGE: (f64, f64) = (0.0, 2e9);
 const NOISE_RANGE: (f64, f64) = (-160.0, -20.0);
@@ -299,6 +309,16 @@ mod tests {
     use num_complex::Complex32;
     use std::sync::Mutex;
     use std::sync::mpsc;
+
+    #[test]
+    fn rates_of_wideband_receivers_are_taken() {
+        let mut receiver = SimReceiver::new(Scene::default());
+        for rate in [2_500_000.0, 6_000_000.0, 10_000_000.0] {
+            assert_eq!(receiver.set_sample_rate(rate), Ok(rate));
+            assert!(receiver.capabilities().sample_rates.contains(&rate));
+        }
+        assert!(receiver.set_sample_rate(1_234_567.0).is_err());
+    }
 
     /// Collects everything a receiver delivers.
     #[derive(Default)]

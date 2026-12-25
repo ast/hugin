@@ -3,6 +3,7 @@
 mod bandplan;
 mod conditions;
 mod data;
+mod param_arg;
 
 use anyhow::{Context, Result, anyhow, bail};
 use bandplan::BandplanAction;
@@ -72,6 +73,14 @@ enum Action {
     Stop,
     /// Tune the receiver's centre frequency, in Hz.
     Center { hz: f64 },
+    /// Set the receiver's sample rate, in Hz (one of those `hello` lists).
+    Rate { hz: f64 },
+    /// Show the receiver's settings, or set one: `param gain 12`,
+    /// `param bias_tee off`, `param converter_lo 124998700`.
+    Param {
+        id: Option<String>,
+        value: Option<String>,
+    },
     /// Create, change and remove receive channels.
     Channel {
         #[command(subcommand)]
@@ -358,6 +367,49 @@ async fn main() -> Result<()> {
         Action::Start => run_command(&mut client, Command::StartStream).await?,
         Action::Stop => run_command(&mut client, Command::StopStream).await?,
         Action::Center { hz } => run_command(&mut client, Command::SetCenter(hz)).await?,
+        Action::Rate { hz } => run_command(&mut client, Command::SetSampleRate(hz)).await?,
+        Action::Param { id, value } => {
+            let device = welcome
+                .snapshot
+                .device
+                .as_ref()
+                .ok_or_else(|| anyhow!("no receiver is open"))?;
+            let Some(id) = id else {
+                for (desc, value) in &device.params {
+                    let unit = desc.unit.as_deref().unwrap_or_default();
+                    println!(
+                        "{:<16} {} {unit}  ({})",
+                        desc.id,
+                        param_arg::show_param_value(value),
+                        desc.label
+                    );
+                }
+                return Ok(());
+            };
+            let (desc, current) = device
+                .params
+                .iter()
+                .find(|(desc, _)| desc.id == id)
+                .ok_or_else(|| {
+                    let ids: Vec<&str> = device
+                        .params
+                        .iter()
+                        .map(|(desc, _)| desc.id.as_str())
+                        .collect();
+                    anyhow!(
+                        "the receiver has no setting '{id}'; it has {}",
+                        ids.join(", ")
+                    )
+                })?;
+            match value {
+                None => println!("{}", param_arg::show_param_value(current)),
+                Some(text) => {
+                    let value =
+                        param_arg::parse_param_value(desc, &text).map_err(|e| anyhow!(e))?;
+                    run_command(&mut client, Command::SetDeviceParam { id, value }).await?;
+                }
+            }
+        }
         Action::Location { place: None } => match welcome.snapshot.location {
             Some(place) => println!("{place}"),
             None => println!("not set: hugin-ctl location 57.71,11.97, or hugind --location"),
