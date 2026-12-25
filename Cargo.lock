@@ -1235,6 +1235,7 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "bytes",
+ "fastrand",
  "futures-util",
  "hugin-proto",
  "hugin-types",

@@ -29,7 +29,7 @@ tracing.workspace = true
 hugin-dev-sim.workspace = true
 hugin-plugins.workspace = true
 hugin-client.workspace = true
-hugin-net.workspace = true
+hugin-net = { workspace = true, features = ["testing"] }
 tempfile.workspace = true
 
 [lints]

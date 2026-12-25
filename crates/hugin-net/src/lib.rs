@@ -21,6 +21,8 @@ mod quic_closer;
 mod quic_config;
 mod quic_listener;
 mod server_conn;
+#[cfg(feature = "testing")]
+pub mod testing;
 mod tls;
 mod trust;
 
