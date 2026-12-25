@@ -7,7 +7,7 @@ use crate::spectrum_worker::SpectrumWorker;
 use crate::stream::{EngineSink, FanOut, FlowMode, SourceState};
 use crate::{AudioPacket, ClientCounters, Joined, SpectrumRow, StateEvent};
 use crossbeam_channel::{Receiver, select};
-use hugin_device::{Driver, SourceEvent};
+use hugin_device::{Converted, Driver, SourceEvent};
 use hugin_plugin_api::Registry;
 use hugin_proto::{
     ChannelConfig, ClientMsg, ClientStats, Command, DemodDesc, EngineState, EngineStats, ServerMsg,
@@ -338,6 +338,13 @@ impl Controller {
                     .receiver
                     .set_param(&id, &value)
                     .map_err(|err| err.to_string())?;
+                // A setting may move the tuner, as a converter's does.
+                if let Some(stream) = &device.stream {
+                    let center = device.receiver.center();
+                    if stream.state.center_hz() != center {
+                        stream.state.retune(center);
+                    }
+                }
                 self.commit_device(origin);
                 Ok(())
             }
@@ -581,6 +588,8 @@ impl Controller {
             .iter()
             .position(|driver| driver.name() == args.driver)
             .ok_or_else(|| format!("unknown driver '{}'", args.driver))?;
+        // What is the converter's is not the driver's to see.
+        let (driver_args, lo_hz) = Converted::split_args(args).map_err(|err| err.to_string())?;
 
         // The current device goes first: hardware backends cannot have the
         // same device open twice.
@@ -589,7 +598,12 @@ impl Controller {
         self.device = None;
 
         let driver = &self.drivers[index];
-        let opened = driver.open(args);
+        let opened = driver.open(&driver_args).map(|receiver| match lo_hz {
+            Some(lo_hz) => {
+                Box::new(Converted::new(receiver, lo_hz)) as Box<dyn hugin_device::Receiver>
+            }
+            None => receiver,
+        });
         let info = driver.enumerate().ok().and_then(|devices| {
             devices.into_iter().find(|info| {
                 args.get("serial")

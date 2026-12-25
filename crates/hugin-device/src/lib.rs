@@ -6,6 +6,7 @@
 //! and distribution; backends only deliver samples and report losses.
 
 mod capabilities;
+mod converted;
 mod device_error;
 mod device_info;
 mod driver;
@@ -14,6 +15,7 @@ mod receiver;
 mod source_event;
 
 pub use capabilities::Capabilities;
+pub use converted::Converted;
 pub use device_error::DeviceError;
 pub use device_info::DeviceInfo;
 pub use driver::Driver;
