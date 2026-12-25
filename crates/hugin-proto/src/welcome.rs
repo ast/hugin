@@ -1,4 +1,4 @@
-use crate::{DemodDesc, EngineState};
+use crate::{Access, DemodDesc, EngineState};
 use hugin_types::ClientId;
 use serde::{Deserialize, Serialize};
 
@@ -11,4 +11,6 @@ pub struct Welcome {
     pub snapshot: EngineState,
     /// The demodulators a channel can use.
     pub demods: Vec<DemodDesc>,
+    /// What this client may do here.
+    pub access: Access,
 }

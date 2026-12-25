@@ -137,6 +137,7 @@ async fn serve(
         revision: joined.revision,
         snapshot: joined.snapshot,
         demods: joined.demods,
+        access: hugin_proto::Access::Control,
     }));
     control(&lanes, &welcome)?;
 

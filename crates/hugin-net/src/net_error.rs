@@ -21,6 +21,12 @@ pub enum NetError {
         line: usize,
         reason: String,
     },
+    #[error("{}, line {line}: {reason}", path.display())]
+    BadAuthorizedKeys {
+        path: PathBuf,
+        line: usize,
+        reason: String,
+    },
     #[error("the other end's certificate carries no Ed25519 key: {0}")]
     BadCertificate(String),
     #[error("the other end's key is {found}, not {expected}")]

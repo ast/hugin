@@ -5,9 +5,12 @@
 //! the first time it is needed. A client remembers the key of each engine
 //! it has met (`KnownEngines`), as ssh remembers hosts.
 
+mod admission;
+mod authorized_keys;
 mod client_conn;
 mod fingerprint;
 mod frame_reader;
+mod grant;
 mod identity;
 mod known;
 mod known_engines;
@@ -26,9 +29,12 @@ pub mod testing;
 mod tls;
 mod trust;
 
+pub use admission::Admission;
+pub use authorized_keys::AuthorizedKeys;
 pub use client_conn::ClientConn;
 pub use fingerprint::Fingerprint;
 pub use frame_reader::FrameReader;
+pub use grant::Grant;
 pub use identity::Identity;
 pub use known::Known;
 pub use known_engines::KnownEngines;

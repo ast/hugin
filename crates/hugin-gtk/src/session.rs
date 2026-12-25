@@ -833,6 +833,7 @@ mod tests {
             revision: 0,
             snapshot,
             demods: Vec::new(),
+            access: hugin_proto::Access::Control,
         }
     }
 

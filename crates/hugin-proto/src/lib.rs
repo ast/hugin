@@ -10,6 +10,7 @@
 //! `postcard` is not self-describing: any change to a message type requires
 //! bumping `PROTO_VERSION`.
 
+mod access;
 mod audio_codec;
 mod channel_config;
 mod channel_state;
@@ -43,6 +44,7 @@ mod welcome;
 mod window_kind;
 mod worker_stats;
 
+pub use access::Access;
 pub use audio_codec::AudioCodec;
 pub use channel_config::ChannelConfig;
 pub use channel_state::ChannelState;
@@ -80,7 +82,7 @@ pub use worker_stats::WorkerStats;
 pub const MAGIC: [u8; 4] = *b"HUGN";
 
 /// Both sides must use exactly the same version.
-pub const PROTO_VERSION: u16 = 11;
+pub const PROTO_VERSION: u16 = 12;
 
 /// The UDP port an engine listens on when none is given.
 pub const DEFAULT_PORT: u16 = 7373;
