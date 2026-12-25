@@ -42,7 +42,7 @@ mod imp {
             obj.set_orientation(gtk::Orientation::Vertical);
             obj.set_spacing(4);
             self.caption.set_xalign(0.0);
-            self.caption.add_css_class("tile-caption");
+            self.caption.add_css_class("legend");
             self.grid.set_column_homogeneous(true);
             self.grid.set_column_spacing(3);
             self.grid.set_row_spacing(3);
