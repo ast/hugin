@@ -26,12 +26,42 @@ impl Converted {
     /// The setting that corrects the oscillator's frequency afterwards.
     pub const LO_PARAM: &str = "converter_lo";
 
-    pub fn new(inner: Box<dyn Receiver>, lo_hz: f64) -> Converted {
-        Converted {
+    /// Where the antenna is tuned when no centre is asked for: the tuner's
+    /// own default would be an arbitrary place behind the converter.
+    pub const DEFAULT_CENTER_HZ: f64 = 7_100_000.0;
+
+    /// Puts an open receiver behind a converter. Refused when the tuner
+    /// reaches nothing above the oscillator, as nothing would be left to
+    /// receive.
+    pub fn new(inner: Box<dyn Receiver>, lo_hz: f64) -> Result<Converted, DeviceError> {
+        let mut converted = Converted {
             inner,
             lo_hz,
             default_lo_hz: lo_hz,
+        };
+        if converted.capabilities().freq_ranges.is_empty() {
+            return Err(DeviceError::InvalidArg {
+                key: Self::LO_ARG.to_string(),
+                reason: format!("the receiver tunes nothing above {lo_hz} Hz"),
+            });
         }
+        // A tuner standing below the oscillator would be at a frequency
+        // the antenna does not have.
+        let center = converted.center();
+        if converted.in_range(center) != center {
+            converted.set_center(center)?;
+        }
+        Ok(converted)
+    }
+
+    /// The frequency nearest `hz` that the antenna can be tuned to.
+    fn in_range(&self, hz: f64) -> f64 {
+        self.capabilities()
+            .freq_ranges
+            .iter()
+            .map(|&(low, high)| hz.clamp(low, high))
+            .min_by(|a, b| (a - hz).abs().total_cmp(&(b - hz).abs()))
+            .unwrap_or(hz)
     }
 
     /// Takes `lo` out of a device's arguments. What is left is for the
@@ -56,6 +86,9 @@ impl Converted {
             })?;
 
         let mut inner = DeviceArgs::new(args.driver.clone());
+        if args.get("center").is_none() {
+            inner = inner.with("center", (Self::DEFAULT_CENTER_HZ + lo_hz).to_string());
+        }
         for (key, value) in &args.args {
             if key == Self::LO_ARG {
                 continue;
@@ -75,7 +108,7 @@ impl Converted {
     fn lo_desc(&self) -> ParamDesc {
         ParamDesc {
             id: Self::LO_PARAM.to_string(),
-            label: "Converter LO".to_string(),
+            label: "Converter LO (added to the antenna's)".to_string(),
             group: Some("converter".to_string()),
             kind: ParamKind::Float {
                 min: 0.0,
@@ -98,10 +131,16 @@ impl Converted {
     fn set_lo(&mut self, value: &ParamValue) -> Result<ParamValue, DeviceError> {
         let lo_hz = value
             .as_float()
-            .filter(|lo| lo.is_finite() && (0.0..=LO_MAX).contains(lo))
+            .filter(|lo| lo.is_finite() && *lo > 0.0 && *lo <= LO_MAX)
+            // Something must be left for the tuner above the oscillator.
+            .filter(|lo| {
+                let ranges = self.inner.capabilities().freq_ranges;
+                ranges.iter().any(|&(_, high)| high > *lo)
+            })
             .ok_or_else(|| DeviceError::InvalidValue {
                 id: Self::LO_PARAM.to_string(),
-                reason: format!("not a frequency from 0 to {LO_MAX} Hz"),
+                reason: "not an oscillator frequency below the top of what the receiver tunes"
+                    .into(),
             })?;
         let antenna_hz = self.center();
         self.inner.set_center(antenna_hz + lo_hz)?;
@@ -135,6 +174,13 @@ impl Receiver for Converted {
     }
 
     fn set_center(&mut self, hz: f64) -> Result<f64, DeviceError> {
+        if !hz.is_finite() {
+            return Err(DeviceError::Unsupported(format!(
+                "centre frequency {hz} Hz"
+            )));
+        }
+        // The tuner goes below the oscillator, the antenna not below 0.
+        let hz = self.in_range(hz);
         Ok(self.inner.set_center(hz + self.lo_hz)? - self.lo_hz)
     }
 
@@ -222,7 +268,7 @@ mod tests {
     }
 
     fn converted() -> Converted {
-        Converted::new(Box::new(Fake::at(132.1e6)), 125e6)
+        Converted::new(Box::new(Fake::at(132.1e6)), 125e6).unwrap()
     }
 
     #[test]
@@ -304,5 +350,47 @@ mod tests {
                 "{bad}"
             );
         }
+    }
+
+    #[test]
+    fn a_frequency_below_zero_is_not_tuned() {
+        let mut rx = converted();
+        assert_eq!(rx.set_center(-5e6).unwrap(), 0.0);
+        assert_eq!(rx.center(), 0.0);
+    }
+
+    #[test]
+    fn a_tuner_left_below_the_converter_is_brought_into_range() {
+        // The tuner's lowest frequency is 101 MHz below what the antenna
+        // can deliver through the converter.
+        let rx = Converted::new(Box::new(Fake::at(24e6)), 125e6).unwrap();
+        assert_eq!(rx.center(), 0.0);
+    }
+
+    #[test]
+    fn without_a_centre_the_antenna_is_on_shortwave() {
+        let args: DeviceArgs = "airspy,lo=125000000".parse().unwrap();
+        let (inner, _) = Converted::split_args(&args).unwrap();
+        assert_eq!(inner.get("center"), Some("132100000"));
+    }
+
+    #[test]
+    fn an_lo_the_tuner_cannot_reach_past_is_refused() {
+        assert!(matches!(
+            Converted::new(Box::new(Fake::at(132.1e6)), 1.9e9),
+            Err(DeviceError::InvalidArg { ref key, .. }) if key == "lo"
+        ));
+        let mut rx = converted();
+        for bad in [1.9e9, 1.8e9, 0.0] {
+            assert!(
+                matches!(
+                    rx.set_param("converter_lo", &ParamValue::Float(bad)),
+                    Err(DeviceError::InvalidValue { .. })
+                ),
+                "{bad}"
+            );
+        }
+        assert_eq!(rx.center(), 7.1e6);
+        assert_eq!(rx.capabilities().freq_ranges, vec![(0.0, 1675e6)]);
     }
 }

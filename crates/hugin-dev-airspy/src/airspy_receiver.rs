@@ -98,6 +98,16 @@ fn parse<T: FromStr>(key: &str, value: &str) -> Result<T, DeviceError> {
     })
 }
 
+/// The rate a device is opened with when none is asked for: the usual one
+/// if it has it (an R2), else its lowest (a Mini has 3 and 6 MS/s).
+fn default_rate(rates: &[f64]) -> f64 {
+    if rates.contains(&DEFAULT_RATE) {
+        DEFAULT_RATE
+    } else {
+        rates.iter().copied().fold(f64::INFINITY, f64::min)
+    }
+}
+
 fn advanced(id: &str, label: &str, live: bool) -> ParamDesc {
     ParamDesc {
         id: id.into(),
@@ -118,7 +128,7 @@ fn advanced(id: &str, label: &str, live: bool) -> ParamDesc {
 impl AirspyReceiver {
     /// See `AirspyDriver` for the arguments.
     pub fn open(args: &DeviceArgs) -> Result<AirspyReceiver, DeviceError> {
-        let (mut serial, mut rate, mut center) = (None, DEFAULT_RATE, DEFAULT_CENTER_HZ);
+        let (mut serial, mut rate, mut center) = (None, None, DEFAULT_CENTER_HZ);
         for (key, value) in &args.args {
             match key.as_str() {
                 "serial" => {
@@ -129,7 +139,7 @@ impl AirspyReceiver {
                         }
                     })?)
                 }
-                "rate" => rate = parse(key, value)?,
+                "rate" => rate = Some(parse::<f64>(key, value)?),
                 "center" => center = parse(key, value)?,
                 _ => {
                     return Err(DeviceError::InvalidArg {
@@ -175,21 +185,17 @@ impl AirspyReceiver {
             unsafe { ffi::airspy_set_sample_type(receiver.device, ffi::SAMPLE_FLOAT32_IQ) },
             "ask for complex float samples",
         )?;
-        receiver.set_sample_rate(rate)?;
+        receiver.set_sample_rate(rate.unwrap_or_else(|| default_rate(&receiver.sample_rates)))?;
         receiver.set_center(center)?;
         receiver.apply_gain()?;
         // A device left with the bias tee on by another program would put
-        // DC on the antenna socket unasked.
+        // DC on the antenna socket unasked, and one left packing would
+        // send what the library does not expect. Firmware too old to know
+        // of either has neither on: its refusal is no reason not to open.
         // SAFETY: plain control calls on an open device.
         unsafe {
-            check(
-                ffi::airspy_set_rf_bias(receiver.device, 0),
-                "turn the bias tee off",
-            )?;
-            check(
-                ffi::airspy_set_packing(receiver.device, 0),
-                "turn packing off",
-            )?;
+            ffi::airspy_set_rf_bias(receiver.device, 0);
+            ffi::airspy_set_packing(receiver.device, 0);
         }
         Ok(receiver)
     }
@@ -442,6 +448,14 @@ mod tests {
     use super::*;
     use crate::AirspyDriver;
     use hugin_device::Driver;
+
+    #[test]
+    fn the_rate_not_asked_for_is_one_the_device_has() {
+        // An R2.
+        assert_eq!(default_rate(&[2_500_000.0, 10_000_000.0]), 2_500_000.0);
+        // A Mini has no 2.5 MS/s: its lowest.
+        assert_eq!(default_rate(&[3_000_000.0, 6_000_000.0]), 3_000_000.0);
+    }
 
     #[test]
     fn bad_arguments_are_refused_before_touching_hardware() {

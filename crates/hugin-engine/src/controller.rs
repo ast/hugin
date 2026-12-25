@@ -598,11 +598,11 @@ impl Controller {
         self.device = None;
 
         let driver = &self.drivers[index];
-        let opened = driver.open(&driver_args).map(|receiver| match lo_hz {
+        let opened = driver.open(&driver_args).and_then(|receiver| match lo_hz {
             Some(lo_hz) => {
-                Box::new(Converted::new(receiver, lo_hz)) as Box<dyn hugin_device::Receiver>
+                Ok(Box::new(Converted::new(receiver, lo_hz)?) as Box<dyn hugin_device::Receiver>)
             }
-            None => receiver,
+            None => Ok(receiver),
         });
         let info = driver.enumerate().ok().and_then(|devices| {
             devices.into_iter().find(|info| {
