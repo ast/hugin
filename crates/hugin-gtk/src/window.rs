@@ -61,6 +61,12 @@ pub struct Window {
     bindings: Vec<Binding>,
     /// What is said over the display when it has nothing to show.
     notice: Notice,
+    /// The question about an engine met for the first time that is
+    /// waiting for its answer, by its number; and how many were asked.
+    asking: Rc<Cell<Option<u32>>>,
+    asked: Cell<u32>,
+    /// Takes the question off the screen when it is answered elsewhere.
+    question: RefCell<Option<gtk::gio::Cancellable>>,
     /// The windows beside the main one, while they are up: the keys,
     /// and what the program is.
     shortcuts: glib::WeakRef<gtk::Window>,
@@ -163,6 +169,9 @@ impl Window {
             actions: OnceCell::new(),
             bindings,
             notice: Notice::new(),
+            asking: Rc::new(Cell::new(None)),
+            asked: Cell::new(0),
+            question: RefCell::new(None),
             shortcuts: glib::WeakRef::new(),
             about: glib::WeakRef::new(),
             menu: RefCell::new(None),
@@ -374,6 +383,18 @@ impl Window {
                 }
                 self.refresh();
             }
+            UiEvent::UnknownEngine {
+                engine,
+                fingerprint,
+            } => {
+                self.top_bar.show_level(None);
+                self.session.set_fault(format!(
+                    "The engine {engine} has not been met before: its key is {fingerprint}. \
+                     Trust it if that is the fingerprint the engine gives of itself"
+                ));
+                self.refresh();
+                self.ask_about_engine(&engine, &fingerprint);
+            }
             UiEvent::Disconnected(reason) => {
                 self.top_bar.show_level(None);
                 self.session
@@ -441,10 +462,55 @@ impl Window {
         });
     }
 
+    /// Asks whether an engine met for the first time is the one meant.
+    /// "Trust" is the action `engine-trust`, which a script may send as
+    /// well; an answer to an older question changes nothing.
+    fn ask_about_engine(&self, engine: &str, fingerprint: &str) {
+        self.question_settled();
+        let asked = self.asked.get() + 1;
+        self.asked.set(asked);
+        self.asking.set(Some(asked));
+        let shown = gtk::gio::Cancellable::new();
+        *self.question.borrow_mut() = Some(shown.clone());
+        let dialog = gtk::AlertDialog::builder()
+            .modal(true)
+            .message(format!("Trust the engine {engine}?"))
+            .detail(format!(
+                "It has not been met before. Its key has the fingerprint\n\n{fingerprint}\n\n\
+                 Trust it only if that is the fingerprint the engine gives of itself: \
+                 in its log when it starts, or with “hugin-ctl key show --file” on its \
+                 machine. From then on only the engine with this key is taken for it."
+            ))
+            .buttons(["Cancel", "Trust"])
+            .cancel_button(0)
+            .default_button(0)
+            .build();
+        let parent = self.view.root().and_downcast::<gtk::Window>();
+        let (app, asking) = (self.app.clone(), Rc::clone(&self.asking));
+        dialog.choose(parent.as_ref(), Some(&shown), move |choice| {
+            // Only while this is still the question: an answer to one
+            // about another engine must not be taken for this one.
+            if choice == Ok(1) && asking.get() == Some(asked) {
+                app.activate_action("engine-trust", None);
+            }
+        });
+    }
+
+    /// The question about an engine, if one is up, is no longer one:
+    /// it was answered, or another engine was asked for. True if there
+    /// was a question.
+    pub(crate) fn question_settled(&self) -> bool {
+        if let Some(shown) = self.question.borrow_mut().take() {
+            shown.cancel();
+        }
+        self.asking.take().is_some()
+    }
+
     /// Leaves the engine for another: what is known of the old one is
     /// put away, and the display says which one is waited for.
     pub(crate) fn switch_engine(&self, engine: EngineRef) {
         *self.engine.borrow_mut() = engine.to_string();
+        self.question_settled();
         self.top_bar.show_level(None);
         // What stopped the last connection does not stop this one.
         self.session.set_fault(String::new());

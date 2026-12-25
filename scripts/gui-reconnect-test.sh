@@ -40,7 +40,12 @@ printf 'output HEADLESS-1 mode --custom 1280x720\ndefault_border none\n' > "$run
 
 port=$((20000 + $$ % 20000))
 engine=quic:127.0.0.1:$port
-ctl="target/debug/hugin-ctl -c $engine"
+# The script's own look at the engines trusts them unasked, and keeps
+# what it knows apart from the client's, which is to ask.
+hugin_ctl() {
+    XDG_CONFIG_HOME=$runtime/ctl-config target/debug/hugin-ctl --accept-new "$@"
+}
+ctl="hugin_ctl -c $engine"
 
 start_engine() {
     target/debug/hugind --listen "$engine" --allow-anyone --device sim 2>> "$runtime/hugind.log" &
@@ -73,7 +78,17 @@ GDK_BACKEND=wayland target/debug/hugin-gtk --instance "back$$" \
     --connect "$engine" --no-audio --offline 2> "$runtime/gtk.log" &
 gtk_pid=$!
 sleep 4
-client_is_there || { echo "FAIL: the client did not connect"; cat "$runtime/gtk.log"; exit 1; }
+# An engine not met before is asked about, and not connected to unasked.
+client_is_there && { echo "FAIL: the client trusted an engine it had not met"; exit 1; }
+shot 0-asking
+gapplication action "se.hugin.Gtk.back$$" engine-trust
+for _ in $(seq 1 50); do
+    client_is_there && break
+    sleep 0.1
+done
+client_is_there || { echo "FAIL: the client did not connect when told to trust"; cat "$runtime/gtk.log"; exit 1; }
+echo "ok: the client asked before it trusted the engine"
+sleep 2
 shot 1-connected
 
 kill "$engine_pid"; wait "$engine_pid" 2> /dev/null || true
@@ -97,9 +112,11 @@ target/debug/hugind --listen "$other" --allow-anyone --device sim,center=1410000
 other_pid=$!
 sleep 1
 gapplication action "se.hugin.Gtk.back$$" engine "'$other'"
+sleep 2
+gapplication action "se.hugin.Gtk.back$$" engine-trust
 there=
 for _ in $(seq 1 100); do
-    if target/debug/hugin-ctl -c "$other" stats 2> /dev/null | grep -q hugin-gtk; then
+    if hugin_ctl -c "$other" stats 2> /dev/null | grep -q hugin-gtk; then
         there=1; break
     fi
     sleep 0.1

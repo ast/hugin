@@ -61,6 +61,8 @@ pub struct Session {
     /// first: the command's number, the change, and the change that would
     /// undo it.
     pending: RefCell<Vec<(u32, Edit, Option<Edit>)>>,
+    /// The engine lets this client listen, but takes no commands from it.
+    listen_only: Cell<bool>,
     /// What the sound card last reported as having gone wrong.
     audio_error: RefCell<String>,
     /// Times the sound had broken up when last looked at.
@@ -88,6 +90,7 @@ impl Session {
             mode: RefCell::new(None),
             spectrum_subscribed: Cell::new(false),
             next_req: Cell::new(1),
+            listen_only: Cell::new(false),
             audio_error: RefCell::new(String::new()),
             audio_dropouts: Cell::new(0),
             quiet_checks: Cell::new(DROPOUTS_SHOWN_FOR),
@@ -540,6 +543,8 @@ impl Session {
     pub fn connected(&self, welcome: Welcome, mode: Option<&str>, tune: Option<f64>) {
         let returning = self.met.replace(true);
         self.waiting.borrow_mut().clear();
+        self.listen_only
+            .set(welcome.access == hugin_proto::Access::Listen);
         *self.state.borrow_mut() = welcome.snapshot;
         *self.demods.borrow_mut() = welcome.demods;
 
@@ -663,6 +668,7 @@ impl Session {
             out_of_band: self
                 .channel()
                 .is_some_and(|channel| channel.status == ChannelStatus::OutOfBand),
+            listen_only: self.listen_only.get(),
             no_audio_output: self.audio_wanted && self.sink.is_none(),
             audio_error: self.audio_error.borrow().clone(),
             audio_dropouts: if self.quiet_checks.get() < DROPOUTS_SHOWN_FOR {

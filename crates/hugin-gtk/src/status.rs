@@ -25,6 +25,8 @@ pub struct Status {
     pub band: String,
     /// The channel listened to lies outside the receiver's band.
     pub out_of_band: bool,
+    /// This client's key may listen at the engine but not command it.
+    pub listen_only: bool,
     /// Sound was wanted, but there is no sound card to play it on.
     pub no_audio_output: bool,
     /// What the sound card reported as having gone wrong.
@@ -130,6 +132,9 @@ impl Status {
             return String::new();
         }
         let mut cautions = Vec::new();
+        if self.listen_only {
+            cautions.push("listening only: this engine takes no commands from here".to_string());
+        }
         if self.out_of_band {
             cautions.push("the channel is outside the receiver's band".to_string());
         }
@@ -150,6 +155,21 @@ impl Status {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_client_that_may_only_listen_is_told_so() {
+        let status = Status {
+            receiver: Some(ReceiverStatus {
+                label: "Simulator".into(),
+                center_hz: 7.1e6,
+                sample_rate: 768e3,
+                streaming: true,
+            }),
+            listen_only: true,
+            ..Status::default()
+        };
+        assert!(status.cautions().starts_with("listening only"));
+    }
 
     #[test]
     fn the_most_serious_thing_is_shown() {

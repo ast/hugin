@@ -2,8 +2,8 @@
 //! loop never waits for the network.
 
 use hugin_client::{
-    AudioDecoder, AudioSink, AudioTimeline, EngineRef, JitterMeter, NetConfig, Reconnect,
-    ServerEvent,
+    AudioDecoder, AudioSink, AudioTimeline, ClientError, EngineRef, JitterMeter, NetConfig,
+    Reconnect, ServerEvent,
 };
 use hugin_proto::{
     AudioCodec, ClientMsg, MediaHeader, MediaKind, ServerMsg, SpectrumFrame, Welcome,
@@ -31,6 +31,12 @@ pub enum UiEvent {
     Waiting {
         lost: bool,
         reason: String,
+    },
+    /// The engine is one not met before, and is not connected to until
+    /// the user says it is to be trusted (`NetRequest::Trust`).
+    UnknownEngine {
+        engine: String,
+        fingerprint: String,
     },
     /// There is no connection and trying again will not give one; the
     /// text says why.
@@ -62,6 +68,10 @@ pub struct Playback {
 pub enum NetRequest {
     /// Leave the engine and connect to this one.
     Engine(EngineRef),
+    /// The engine that was asked about (`UiEvent::UnknownEngine`) is the
+    /// one meant: remember its key and connect to it. Nothing, when no
+    /// engine is being asked about.
+    Trust,
 }
 
 /// Connects to the engine, and to it again whenever it is lost. Returns a
@@ -125,6 +135,7 @@ pub fn spawn(
                                 },
                                 request = requests.recv() => match request {
                                     Some(NetRequest::Engine(engine)) => break Err(engine),
+                                    Some(NetRequest::Trust) => {}
                                     None => return Ok(()),
                                 },
                             }
@@ -145,15 +156,42 @@ pub fn spawn(
                     let (mut client, welcome) = match attempt {
                         Ok(connected) => connected,
                         Err(err) => {
-                            let _ = to_ui.try_send(UiEvent::Disconnected(err.to_string()));
-                            match requests.recv().await {
-                                Some(NetRequest::Engine(engine)) => {
-                                    reconnect.set_engine(engine);
-                                    met = false;
-                                    continue;
+                            // An engine not met before is the user's to
+                            // judge; anything else is only said.
+                            let mut unknown = match err {
+                                ClientError::UnknownEngine(unknown) => {
+                                    let _ = to_ui.try_send(UiEvent::UnknownEngine {
+                                        engine: unknown.called.clone(),
+                                        fingerprint: unknown.key.fingerprint().to_string(),
+                                    });
+                                    Some(unknown)
                                 }
-                                None => return Ok(()),
+                                err => {
+                                    let _ = to_ui.try_send(UiEvent::Disconnected(err.to_string()));
+                                    None
+                                }
+                            };
+                            loop {
+                                match requests.recv().await {
+                                    Some(NetRequest::Engine(engine)) => {
+                                        reconnect.set_engine(engine);
+                                        met = false;
+                                        break;
+                                    }
+                                    Some(NetRequest::Trust) => {
+                                        let Some(unknown) = unknown.take() else { continue };
+                                        match unknown.trust() {
+                                            // The same engine again, now known.
+                                            Ok(()) => break,
+                                            Err(err) => {
+                                                let _ = to_ui.try_send(UiEvent::Disconnected(err.to_string()));
+                                            }
+                                        }
+                                    }
+                                    None => return Ok(()),
+                                }
                             }
+                            continue;
                         }
                     };
                     met = true;
@@ -173,6 +211,7 @@ pub fn spawn(
                             tokio::select! {
                                 request = requests.recv() => match request {
                                     Some(NetRequest::Engine(engine)) => return Ok(Some(engine)),
+                                    Some(NetRequest::Trust) => {}
                                     None => return Ok(None),
                                 },
                                 msg = outgoing.recv() => match msg {

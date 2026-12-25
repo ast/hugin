@@ -4,6 +4,7 @@ use super::Window;
 use crate::actions::Act;
 use crate::display_settings::DisplaySettings;
 use crate::format::format_hz;
+use crate::net::NetRequest;
 use crate::palette::Palette;
 use crate::{about, shortcuts};
 use gtk::glib;
@@ -104,6 +105,15 @@ impl Window {
                 Ok(engine) => self.switch_engine(engine),
                 Err(reason) => eprintln!("hugin-gtk: {reason}"),
             },
+            Act::EngineTrust => {
+                // Said at once; if no engine is being asked about, the
+                // network thread makes nothing of it.
+                if self.question_settled() {
+                    self.session.set_fault(String::new());
+                    self.session.waiting("Connecting to the engine".to_string());
+                }
+                let _ = self.to_net.send(NetRequest::Trust);
+            }
             Act::Palette(name) => match Palette::parse(&name) {
                 Some(palette) => {
                     let mut display = self.view.display();
