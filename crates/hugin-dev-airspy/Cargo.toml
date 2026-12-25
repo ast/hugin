@@ -1,0 +1,17 @@
+[package]
+name = "hugin-dev-airspy"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+links = "airspy"
+
+[dependencies]
+hugin-device.workspace = true
+hugin-types.workspace = true
+num-complex.workspace = true
+
+[build-dependencies]
+pkg-config.workspace = true
+
+[lints]
+workspace = true

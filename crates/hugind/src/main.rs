@@ -26,7 +26,8 @@ struct Args {
     listen: Vec<Endpoint>,
 
     /// Receiver to open and start at launch: DRIVER or
-    /// DRIVER,KEY=VALUE,... (for example "sim", "sim,rate=192000" or "airspyhf").
+    /// DRIVER,KEY=VALUE,... (for example "sim", "sim,rate=192000", "airspyhf", or
+    /// "airspy,lo=125000000" for an Airspy behind a 125 MHz up-converter).
     /// Without it the engine waits for a client to open a device.
     #[arg(long, value_name = "DEVICE")]
     device: Option<DeviceArgs>,
@@ -49,6 +50,8 @@ struct Args {
 /// The receiver backends built into this daemon.
 fn drivers() -> Vec<Box<dyn Driver>> {
     let mut drivers: Vec<Box<dyn Driver>> = vec![Box::new(SimDriver)];
+    #[cfg(feature = "airspy")]
+    drivers.push(Box::new(hugin_dev_airspy::AirspyDriver));
     #[cfg(feature = "airspyhf")]
     drivers.push(Box::new(hugin_dev_airspyhf::AirspyHfDriver));
     drivers

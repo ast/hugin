@@ -5,7 +5,9 @@ edition.workspace = true
 publish.workspace = true
 
 [features]
-default = ["airspyhf"]
+default = ["airspy", "airspyhf"]
+# Airspy R2 and Mini receivers; needs libairspy 1.0 or newer.
+airspy = ["dep:hugin-dev-airspy"]
 # Airspy HF+ receivers; needs libairspyhf 1.8 or newer.
 airspyhf = ["dep:hugin-dev-airspyhf"]
 
@@ -15,6 +17,7 @@ hugin-proto.workspace = true
 hugin-types.workspace = true
 hugin-device.workspace = true
 hugin-dev-sim.workspace = true
+hugin-dev-airspy = { workspace = true, optional = true }
 hugin-dev-airspyhf = { workspace = true, optional = true }
 hugin-plugins.workspace = true
 anyhow.workspace = true

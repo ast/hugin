@@ -17,6 +17,7 @@ hugin-dsp = { path = "crates/hugin-dsp" }
 hugin-testsig = { path = "crates/hugin-testsig" }
 hugin-device = { path = "crates/hugin-device" }
 hugin-dev-sim = { path = "crates/hugin-dev-sim" }
+hugin-dev-airspy = { path = "crates/hugin-dev-airspy" }
 hugin-dev-airspyhf = { path = "crates/hugin-dev-airspyhf" }
 hugin-plugin-api = { path = "crates/hugin-plugin-api" }
 hugin-demod = { path = "crates/hugin-demod" }

@@ -34,6 +34,7 @@
         buildInputs = [
           pkgs.gtk4
           pkgs.libepoxy
+          pkgs.airspy
           pkgs.airspyhf
           pkgs.libusb1
           pkgs.alsa-lib

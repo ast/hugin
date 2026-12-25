@@ -941,6 +941,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "hugin-dev-airspy"
+version = "0.1.0"
+dependencies = [
+ "hugin-device",
+ "hugin-types",
+ "num-complex",
+ "pkg-config",
+]
+
+[[package]]
 name = "hugin-dev-airspyhf"
 version = "0.1.0"
 dependencies = [
@@ -1109,6 +1119,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "hugin-dev-airspy",
  "hugin-dev-airspyhf",
  "hugin-dev-sim",
  "hugin-device",
