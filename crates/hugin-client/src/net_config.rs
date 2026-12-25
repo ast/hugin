@@ -8,15 +8,21 @@ pub struct NetConfig {
     /// Made the first time it is needed.
     pub identity: PathBuf,
     pub known_engines: PathBuf,
+    /// Whether an engine met for the first time is taken on trust and
+    /// remembered. If not, meeting one ends with
+    /// `ClientError::UnknownEngine`, for the user to decide.
+    pub accept_new: bool,
 }
 
 impl NetConfig {
     /// The user's own: `~/.local/state/hugin/identity.key` and
-    /// `~/.config/hugin/known_engines`.
+    /// `~/.config/hugin/known_engines`. Engines not met before are not
+    /// trusted unasked.
     pub fn for_user() -> NetConfig {
         NetConfig {
             identity: Identity::default_path(),
             known_engines: KnownEngines::default_path(),
+            accept_new: false,
         }
     }
 }

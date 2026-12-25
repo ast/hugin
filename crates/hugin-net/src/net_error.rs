@@ -11,7 +11,7 @@ pub enum NetError {
         path: PathBuf,
         source: std::io::Error,
     },
-    #[error("{}: not a key made by hugin ({reason})", path.display())]
+    #[error("{}: not a key hugin can use ({reason})", path.display())]
     BadIdentity { path: PathBuf, reason: String },
     #[error("not a public key: {0}")]
     BadPublicKey(String),

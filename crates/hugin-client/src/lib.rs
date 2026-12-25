@@ -24,6 +24,7 @@ mod reconnect;
 #[cfg(any(feature = "playback", test))]
 mod sample_ring;
 mod server_event;
+mod unknown_engine;
 
 #[cfg(feature = "playback")]
 pub use audio_decoder::AudioDecoder;
@@ -50,3 +51,4 @@ pub use net_config::NetConfig;
 pub use pcm::{SAMPLE_RATE, decode_pcm16, write_wav};
 pub use reconnect::Reconnect;
 pub use server_event::ServerEvent;
+pub use unknown_engine::UnknownEngine;

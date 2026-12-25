@@ -35,12 +35,25 @@ struct Args {
     /// Do not look for engines announced on the local network by mDNS.
     #[arg(long)]
     no_discovery: bool,
+
+    /// Trust engines on other machines that have not been met before.
+    /// Without this one must first be met by the user, for example with
+    /// `hugin-ctl -c ENGINE --accept-new hello`.
+    #[arg(long)]
+    accept_new: bool,
 }
 
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
     let args = Args::parse();
-    let registry = Arc::new(Registry::new(args.engine));
+    let mut registry = Registry::new(args.engine);
+    if args.accept_new {
+        registry.set_net(hugin_client::NetConfig {
+            accept_new: true,
+            ..hugin_client::NetConfig::for_user()
+        });
+    }
+    let registry = Arc::new(registry);
     // Kept until the server ends. Without it the engines that are named
     // or local can still be reached.
     let _discovery = if args.no_discovery {

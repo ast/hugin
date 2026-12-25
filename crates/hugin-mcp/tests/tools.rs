@@ -472,6 +472,7 @@ async fn the_link_to_an_engine_is_measured_where_there_is_one() {
     registry.set_net(hugin_client::NetConfig {
         identity: bench.dir.path().join("identity.key"),
         known_engines: bench.dir.path().join("known_engines"),
+        accept_new: true,
     });
     let toolbox = Toolbox::new(Context::new(std::sync::Arc::new(registry)));
     toolbox.call("ping", json!({ "count": 20 })).await.unwrap();

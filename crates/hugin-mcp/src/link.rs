@@ -59,11 +59,19 @@ struct Subscribing {
 
 impl Link {
     /// Connects to the engine at `endpoint` under the name `hugin-mcp`,
-    /// with the key and the memory of engines that `net` names.
-    pub async fn connect(endpoint: &Endpoint, net: &NetConfig) -> Result<Link, String> {
-        let (client, welcome) = Client::connect_with(endpoint, "hugin-mcp", net)
-            .await
-            .map_err(|err| err.to_string())?;
+    /// with the key and the memory of engines that `net` names. One
+    /// that was found by the name it announces (`announced`) is known by
+    /// that name, wherever it is.
+    pub async fn connect(
+        endpoint: &Endpoint,
+        announced: Option<&str>,
+        net: &NetConfig,
+    ) -> Result<Link, String> {
+        let connected = match announced {
+            Some(engine) => Client::connect_named(endpoint, engine, "hugin-mcp", net).await,
+            None => Client::connect_with(endpoint, "hugin-mcp", net).await,
+        };
+        let (client, welcome) = connected.map_err(|err| err.to_string())?;
         let (requests, inbox) = mpsc::unbounded_channel();
         let actor = Actor {
             client,

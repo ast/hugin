@@ -206,7 +206,8 @@ impl Registry {
         if let Some(link) = existing {
             return Ok((known.name, link));
         }
-        let link = Link::connect(&known.endpoint, &self.net)
+        let announced = (known.source == Source::Discovered).then_some(known.name.as_str());
+        let link = Link::connect(&known.endpoint, announced, &self.net)
             .await
             .map_err(|err| format!("engine '{}': {err}", known.name))?;
         if let Some(entry) = self.engines.lock().unwrap().get_mut(&known.name) {

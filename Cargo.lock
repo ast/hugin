@@ -1081,11 +1081,13 @@ dependencies = [
  "hugin-bandplan",
  "hugin-client",
  "hugin-data",
+ "hugin-net",
  "hugin-prop",
  "hugin-proto",
  "hugin-types",
  "nix",
  "serde_json",
+ "tempfile",
  "tokio",
 ]
 

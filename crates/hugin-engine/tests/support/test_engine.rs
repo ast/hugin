@@ -71,6 +71,7 @@ impl TestEngine {
         let net = NetConfig {
             identity: dir.path().join("client").join("identity.key"),
             known_engines: dir.path().join("client").join("known_engines"),
+            accept_new: true,
         };
         TestEngine {
             endpoint,

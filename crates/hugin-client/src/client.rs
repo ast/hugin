@@ -30,13 +30,13 @@ impl Client {
         engine: &crate::EngineRef,
         name: &str,
         within: std::time::Duration,
+        config: &NetConfig,
     ) -> Result<(Client, Welcome), ClientError> {
-        let config = NetConfig::for_user();
         match engine {
-            crate::EngineRef::At(endpoint) => Self::connect_with(endpoint, name, &config).await,
+            crate::EngineRef::At(endpoint) => Self::connect_with(endpoint, name, config).await,
             crate::EngineRef::Named(engine) => {
                 let endpoint = crate::reconnect::lookup(engine.clone(), within).await?;
-                Self::connect_named(&endpoint, engine, name, &config).await
+                Self::connect_named(&endpoint, engine, name, config).await
             }
         }
     }
@@ -61,7 +61,9 @@ impl Client {
     /// places `config` says.
     ///
     /// An engine met for the first time under its address is remembered
-    /// with the key it showed. One that shows another key than last time
+    /// with the key it showed if `config.accept_new` says so; if not, the
+    /// connection ends there, before anything is said to the engine, with
+    /// `ClientError::UnknownEngine`. One that shows another key than last time
     /// is refused: the address has been taken by another machine, or the
     /// engine has lost its key, and only the user can tell which.
     pub async fn connect_with(
@@ -104,7 +106,7 @@ impl Client {
                     .map_err(|err| match err {
                         hugin_net::NetError::KeyMismatch { expected, found } => {
                             ClientError::EngineKeyChanged {
-                                engine: called,
+                                engine: called.clone(),
                                 pinned: expected,
                                 found,
                                 known_engines: config.known_engines.clone(),
@@ -113,6 +115,14 @@ impl Client {
                         other => other.into(),
                     })?;
                 let met_now = known.check(&label, &key) == Known::New;
+                if met_now && !config.accept_new {
+                    return Err(ClientError::UnknownEngine(Box::new(crate::UnknownEngine {
+                        called,
+                        label,
+                        key,
+                        known_engines: config.known_engines.clone(),
+                    })));
+                }
                 if met_now {
                     known.pin(&label, &key)?;
                 }

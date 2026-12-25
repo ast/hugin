@@ -2,8 +2,9 @@ use crate::{NetError, PublicKey};
 use rustls_pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use std::fs;
 use std::io::Write;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 
 /// The key that says who an engine or a client is, with the certificate
 /// that carries its public half through the TLS handshake. Made once and
@@ -45,36 +46,68 @@ impl Identity {
             path: path.to_path_buf(),
             source,
         };
-        match fs::read_to_string(path) {
-            Ok(pem) => rcgen::KeyPair::from_pem(&pem)
-                .map_err(|err| err.to_string())
-                .and_then(Identity::of)
-                .map_err(|reason| NetError::BadIdentity {
-                    path: path.to_path_buf(),
-                    reason,
-                }),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                let identity = Identity::generate();
-                if let Some(dir) = path.parent() {
-                    fs::DirBuilder::new()
-                        .recursive(true)
-                        .mode(0o700)
-                        .create(dir)
-                        .map_err(file)?;
-                }
-                // Never readable by others, not even for a moment.
-                let mut out = fs::OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .mode(0o600)
-                    .open(path)
-                    .map_err(file)?;
-                out.write_all(identity.key_pair.serialize_pem().as_bytes())
-                    .map_err(file)?;
-                Ok(identity)
+        match Self::load(path) {
+            Err(NetError::File { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => {
             }
-            Err(err) => Err(file(err)),
+            loaded => return loaded,
         }
+        if let Some(dir) = path.parent() {
+            fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(dir)
+                .map_err(file)?;
+        }
+        // Written whole under a name of its own and then given its name,
+        // unless the name is taken: of several programs that start
+        // together one makes the key, and all load that one. Never
+        // readable by others, not even for a moment.
+        static DRAFTS: AtomicU32 = AtomicU32::new(0);
+        let draft = path.with_extension(format!(
+            "draft-{}-{}",
+            std::process::id(),
+            DRAFTS.fetch_add(1, Ordering::Relaxed)
+        ));
+        let written = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&draft)
+            .and_then(|mut out| {
+                out.write_all(Identity::generate().key_pair.serialize_pem().as_bytes())?;
+                out.sync_all()
+            })
+            .and_then(|()| match fs::hard_link(&draft, path) {
+                Err(err) if err.kind() != std::io::ErrorKind::AlreadyExists => Err(err),
+                _ => Ok(()),
+            });
+        let _ = fs::remove_file(&draft);
+        written.map_err(file)?;
+        Self::load(path)
+    }
+
+    fn load(path: &Path) -> Result<Identity, NetError> {
+        let file = |source| NetError::File {
+            path: path.to_path_buf(),
+            source,
+        };
+        let bad = |reason: String| NetError::BadIdentity {
+            path: path.to_path_buf(),
+            reason,
+        };
+        let pem = fs::read_to_string(path).map_err(file)?;
+        // A key that others can read is not one to be known by.
+        let mode = fs::metadata(path).map_err(file)?.mode();
+        if mode & 0o077 != 0 {
+            return Err(bad(format!(
+                "others than its owner can read it; if it has not been copied, chmod 600 {}",
+                path.display()
+            )));
+        }
+        rcgen::KeyPair::from_pem(&pem)
+            .map_err(|err| err.to_string())
+            .and_then(Identity::of)
+            .map_err(bad)
     }
 
     /// Where a user's key is kept: `~/.local/state/hugin/identity.key`.
@@ -125,6 +158,41 @@ mod tests {
         assert_eq!(first.public_key(), again.public_key());
         let mode = std::fs::metadata(&path).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
+    }
+
+    #[test]
+    fn those_that_make_the_key_together_get_the_same() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state").join("identity.key");
+        let makers: Vec<_> = (0..16)
+            .map(|_| {
+                let path = path.clone();
+                std::thread::spawn(move || {
+                    Identity::load_or_create(&path).map(|id| id.public_key())
+                })
+            })
+            .collect();
+        let keys: Vec<PublicKey> = makers
+            .into_iter()
+            .map(|maker| maker.join().unwrap().expect("no key"))
+            .collect();
+        assert!(keys.iter().all(|key| *key == keys[0]), "{keys:?}");
+        // Nothing is left beside it.
+        let left: Vec<_> = std::fs::read_dir(path.parent().unwrap()).unwrap().collect();
+        assert_eq!(left.len(), 1, "{left:?}");
+    }
+
+    #[test]
+    fn a_key_others_can_read_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("identity.key");
+        Identity::load_or_create(&path).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let err = Identity::load_or_create(&path)
+            .err()
+            .expect("taken")
+            .to_string();
+        assert!(err.contains("chmod 600"), "{err}");
     }
 
     #[test]

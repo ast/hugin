@@ -220,6 +220,7 @@ async fn a_client_keeps_trying_and_comes_back_when_the_engine_does() {
     let net = hugin_client::NetConfig {
         identity: dir.path().join("identity.key"),
         known_engines: dir.path().join("known_engines"),
+        accept_new: true,
     };
     let addr = free_port();
     let engine_key = dir.path().join("engine.key");
@@ -331,4 +332,40 @@ async fn an_engine_asked_for_by_name_must_keep_its_key_wherever_it_is() {
         .await
         .unwrap();
     assert!(!again.met_now());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_engine_not_met_before_is_not_trusted_unasked() {
+    let engine = TestEngine::start(Transport::Quic, vec![Box::new(SimDriver)]);
+    let careful = hugin_client::NetConfig {
+        accept_new: false,
+        ..engine.net.clone()
+    };
+    let unknown = match Client::connect_with(&engine.endpoint, "careful", &careful).await {
+        Err(ClientError::UnknownEngine(unknown)) => unknown,
+        Err(other) => panic!("refused in another way: {other}"),
+        Ok(_) => panic!("trusted unasked"),
+    };
+    let said = ClientError::UnknownEngine(unknown.clone()).to_string();
+    assert!(
+        said.contains(&unknown.key.fingerprint().to_string()),
+        "{said}"
+    );
+    assert!(
+        !careful.known_engines.exists(),
+        "remembered without being told to"
+    );
+    // Asked again, it answers the same: nothing was decided.
+    assert!(matches!(
+        Client::connect_with(&engine.endpoint, "careful", &careful).await,
+        Err(ClientError::UnknownEngine(_))
+    ));
+
+    // Trusted by the user, it is the engine with that key and no other.
+    unknown.trust().unwrap();
+    let (client, _) = Client::connect_with(&engine.endpoint, "careful", &careful)
+        .await
+        .unwrap();
+    assert_eq!(client.engine_key(), Some(unknown.key));
+    assert!(!client.met_now());
 }

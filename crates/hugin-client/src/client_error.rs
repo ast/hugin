@@ -26,6 +26,13 @@ pub enum ClientError {
         found: Fingerprint,
         known_engines: PathBuf,
     },
+    #[error(
+        "the engine {} is not one met before, and its key is {}. If that is the \
+         fingerprint the engine gives of itself (in its log, or with `hugin-ctl key show \
+         --file` on its machine), connect with --accept-new or accept it when asked",
+        .0.called, .0.key.fingerprint()
+    )]
+    UnknownEngine(Box<crate::UnknownEngine>),
     #[error(transparent)]
     Discovery(#[from] crate::DiscoveryError),
     #[error("the engine rejected the connection: {0}")]
@@ -48,6 +55,7 @@ impl ClientError {
         matches!(
             self,
             ClientError::EngineKeyChanged { .. }
+                | ClientError::UnknownEngine(_)
                 | ClientError::Rejected(_)
                 | ClientError::Proto(ProtoError::VersionMismatch { .. } | ProtoError::BadMagic(_))
                 | ClientError::Net(

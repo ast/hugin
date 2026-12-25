@@ -3,6 +3,7 @@
 mod bandplan;
 mod conditions;
 mod data;
+mod key;
 mod param_arg;
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -10,8 +11,8 @@ use bandplan::BandplanAction;
 use clap::{Parser, Subcommand};
 use data::DataAction;
 use hugin_client::{
-    AudioDecoder, AudioOutput, AudioTimeline, Client, EngineRef, JitterMeter, ServerEvent,
-    write_wav,
+    AudioDecoder, AudioOutput, AudioTimeline, Client, EngineRef, JitterMeter, NetConfig,
+    ServerEvent, write_wav,
 };
 use hugin_proto::WindowKind;
 use hugin_proto::{
@@ -30,6 +31,13 @@ struct Args {
     /// Defaults to the per-user Unix socket.
     #[arg(long, short, value_name = "ENGINE", global = true)]
     connect: Option<EngineRef>,
+
+    /// Trust an engine on another machine that has not been met before,
+    /// and remember its key. Without this such an engine is refused, with
+    /// its key's fingerprint: compare that with what the engine says of
+    /// itself before trusting it.
+    #[arg(long, global = true)]
+    accept_new: bool,
 
     #[command(subcommand)]
     action: Action,
@@ -163,6 +171,11 @@ enum Action {
     Data {
         #[command(subcommand)]
         action: DataAction,
+    },
+    /// The key this user's clients show to engines. Needs no engine.
+    Key {
+        #[command(subcommand)]
+        action: key::KeyAction,
     },
     /// List the engines that announce themselves on the local network:
     /// name, address, protocol version and the fingerprint of the key
@@ -306,6 +319,7 @@ async fn main() -> Result<()> {
     match args.action {
         Action::Bandplan { region, action } => return bandplan::run(region, action),
         Action::Data { action } => return data::run(action),
+        Action::Key { action } => return key::run(action),
         Action::Engines { seconds } => return engines(seconds).await,
         // With a place given there is nothing to ask an engine.
         Action::Conditions {
@@ -320,8 +334,12 @@ async fn main() -> Result<()> {
     let engine = args
         .connect
         .unwrap_or_else(|| EngineRef::At(Endpoint::default_unix()));
+    let config = NetConfig {
+        accept_new: args.accept_new,
+        ..NetConfig::for_user()
+    };
     let (mut client, welcome) =
-        Client::connect_to(&engine, "hugin-ctl", Duration::from_secs(3)).await?;
+        Client::connect_to(&engine, "hugin-ctl", Duration::from_secs(3), &config).await?;
     if client.met_now()
         && let Some(key) = client.engine_key()
     {
@@ -333,7 +351,10 @@ async fn main() -> Result<()> {
     }
 
     match args.action {
-        Action::Bandplan { .. } | Action::Data { .. } | Action::Engines { .. } => {
+        Action::Bandplan { .. }
+        | Action::Data { .. }
+        | Action::Key { .. }
+        | Action::Engines { .. } => {
             unreachable!("carried out before connecting")
         }
         Action::Hello => println!("{welcome:#?}"),
