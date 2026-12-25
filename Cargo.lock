@@ -1059,6 +1059,7 @@ version = "0.1.0"
 dependencies = [
  "bytes",
  "cpal",
+ "fastrand",
  "futures-util",
  "hugin-net",
  "hugin-proto",

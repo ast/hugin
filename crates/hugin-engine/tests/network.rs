@@ -239,12 +239,7 @@ async fn a_client_keeps_trying_and_comes_back_when_the_engine_does() {
     // The engine goes away: the client is told, without being asked.
     engine.stop().await;
     let lost = tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            match client.recv().await {
-                Ok(Some(_)) => {}
-                Ok(None) | Err(_) => break,
-            }
-        }
+        while let Ok(Some(_)) = client.recv().await {}
     })
     .await;
     assert!(
