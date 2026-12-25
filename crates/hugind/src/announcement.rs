@@ -1,4 +1,5 @@
 use anyhow::{Context, Result};
+use hugin_net::PublicKey;
 use hugin_proto::{MDNS_SERVICE, PROTO_VERSION};
 use mdns_sd::{ServiceDaemon, ServiceInfo};
 
@@ -6,8 +7,8 @@ use mdns_sd::{ServiceDaemon, ServiceInfo};
 /// find it without being told its address. Dropping it withdraws the
 /// announcement.
 ///
-/// What is announced is a TCP port that takes commands from anyone who can
-/// reach it, so this is only done when asked for.
+/// What is announced is a port that for now takes commands from anyone
+/// who can reach it, so this is only done when asked for.
 pub struct Announcement {
     daemon: ServiceDaemon,
     fullnames: Vec<String>,
@@ -16,13 +17,20 @@ pub struct Announcement {
 impl Announcement {
     /// Announces an engine called `name` listening on each of `ports`, on
     /// every network interface of this machine.
-    pub fn start(name: &str, ports: &[u16]) -> Result<Announcement> {
+    ///
+    /// `key` is the engine's own, told as a fingerprint so that a person
+    /// can compare. It is a hint: whoever answers under the name can say
+    /// anything, and a client trusts only the key it sees in the handshake.
+    pub fn start(name: &str, ports: &[u16], key: Option<PublicKey>) -> Result<Announcement> {
         let daemon = ServiceDaemon::new().context("could not start mDNS")?;
         let host = format!("{}.local.", hostname());
-        let properties = [
+        let mut properties = vec![
             ("proto", PROTO_VERSION.to_string()),
             ("version", env!("CARGO_PKG_VERSION").to_string()),
         ];
+        if let Some(key) = key {
+            properties.push(("fp", key.fingerprint().to_string()));
+        }
         let mut fullnames = Vec::new();
         for (index, &port) in ports.iter().enumerate() {
             // Several ports of one engine are told apart by a number.

@@ -2,7 +2,7 @@
 # Starts the Hugin MCP server, building it first if it is out of date. This
 # is what .mcp.json runs. Arguments are passed on, for example
 #
-#   scripts/hugin-mcp.sh --engine lab=tcp:lab.example:7373
+#   scripts/hugin-mcp.sh --engine lab=quic:lab.example:7373
 #
 # Only protocol messages may go to standard output, so the build reports to
 # standard error. The server has no native dependencies, so it builds with

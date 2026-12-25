@@ -14,7 +14,7 @@ pub enum Codec {
 #[derive(Debug, Clone, Parser)]
 #[command(version, about = "Hugin SDR client")]
 pub struct Args {
-    /// Engine to connect to: unix:PATH or tcp:HOST:PORT. Defaults to the
+    /// Engine to connect to: unix:PATH or quic:HOST:PORT. Defaults to the
     /// per-user Unix socket.
     #[arg(long, short, value_name = "ENDPOINT")]
     pub connect: Option<Endpoint>,
@@ -70,7 +70,7 @@ pub struct Args {
     #[arg(long)]
     pub offline: bool,
 
-    /// Audio coding. Defaults to pcm over a Unix socket and opus over TCP.
+    /// Audio coding. Defaults to pcm over a Unix socket and opus over QUIC.
     #[arg(long, value_enum)]
     pub codec: Option<Codec>,
 }

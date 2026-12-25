@@ -1,75 +1,127 @@
-use crate::{AsyncStream, ClientError, ServerEvent};
-use futures_util::{SinkExt, StreamExt};
-use hugin_proto::{
-    ClientMsg, Endpoint, Frame, FrameCodec, Hello, ServerHello, Welcome, exchange_preamble,
+use crate::{ClientError, NetConfig, ServerEvent};
+use hugin_net::{
+    ClientConn, HANDSHAKE_TIMEOUT, Identity, Known, KnownEngines, LinkStats, PublicKey, Trust,
 };
-use std::time::Duration;
-use tokio::net::{TcpStream, UnixStream};
+use hugin_proto::{ClientMsg, Endpoint, Frame, Hello, ServerHello, Welcome};
+use tokio::net::UnixStream;
 use tokio::time::timeout;
-use tokio_util::codec::Framed;
-
-const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// A connection to an engine, past the handshake.
 pub struct Client {
-    framed: Framed<Box<dyn AsyncStream>, FrameCodec>,
+    conn: ClientConn,
+    engine_key: Option<PublicKey>,
+    met_now: bool,
 }
 
 impl Client {
     /// Connects, performs the handshake and returns the engine's `Welcome`
-    /// (client id and state snapshot).
+    /// (client id and state snapshot). An engine on another machine is met
+    /// with the user's own key and list of known engines.
     pub async fn connect(
         endpoint: &Endpoint,
         name: &str,
     ) -> Result<(Client, Welcome), ClientError> {
-        let connect_error = |source| ClientError::Connect {
-            endpoint: endpoint.to_string(),
-            source,
-        };
-        let stream: Box<dyn AsyncStream> = match endpoint {
-            Endpoint::Unix(path) => {
-                Box::new(UnixStream::connect(path).await.map_err(connect_error)?)
-            }
-            Endpoint::Tcp(addr) => {
-                let stream = TcpStream::connect(addr.as_str())
-                    .await
-                    .map_err(connect_error)?;
-                stream.set_nodelay(true).map_err(connect_error)?;
-                Box::new(stream)
-            }
-        };
-        timeout(HANDSHAKE_TIMEOUT, Self::handshake(stream, name))
-            .await
-            .map_err(|_| ClientError::HandshakeTimeout)?
+        Self::connect_with(endpoint, name, &NetConfig::for_user()).await
     }
 
-    async fn handshake(
-        mut stream: Box<dyn AsyncStream>,
+    /// As `connect`, with the key and the list of known engines in the
+    /// places `config` says.
+    ///
+    /// An engine met for the first time under its address is remembered
+    /// with the key it showed. One that shows another key than last time
+    /// is refused: the address has been taken by another machine, or the
+    /// engine has lost its key, and only the user can tell which.
+    pub async fn connect_with(
+        endpoint: &Endpoint,
         name: &str,
+        config: &NetConfig,
     ) -> Result<(Client, Welcome), ClientError> {
-        exchange_preamble(&mut stream).await?;
-        let mut framed = Framed::new(stream, FrameCodec::new());
-        framed
-            .send(Frame::control(&Hello {
-                client_name: name.to_string(),
-            })?)
-            .await?;
-        let reply = framed.next().await.ok_or(ClientError::Closed)??;
+        let (conn, engine_key, met_now) = match endpoint {
+            Endpoint::Unix(path) => {
+                let stream =
+                    UnixStream::connect(path)
+                        .await
+                        .map_err(|source| ClientError::Connect {
+                            endpoint: endpoint.to_string(),
+                            source,
+                        })?;
+                (ClientConn::over_stream(stream).await?, None, false)
+            }
+            Endpoint::Quic(addr) => {
+                let identity = Identity::load_or_create(&config.identity)?;
+                let mut known = KnownEngines::load(&config.known_engines)?;
+                let trust = match known.pinned(addr) {
+                    Some(key) => Trust::Pinned(key),
+                    None => Trust::Any,
+                };
+                let (conn, key) = ClientConn::connect_quic(addr, &identity, trust)
+                    .await
+                    .map_err(|err| match err {
+                        hugin_net::NetError::KeyMismatch { expected, found } => {
+                            ClientError::EngineKeyChanged {
+                                engine: addr.clone(),
+                                pinned: expected,
+                                found,
+                                known_engines: config.known_engines.clone(),
+                            }
+                        }
+                        other => other.into(),
+                    })?;
+                let met_now = known.check(addr, &key) == Known::New;
+                if met_now {
+                    known.pin(addr, &key)?;
+                }
+                (conn, Some(key), met_now)
+            }
+        };
+        let mut client = Client {
+            conn,
+            engine_key,
+            met_now,
+        };
+        let welcome = timeout(HANDSHAKE_TIMEOUT, client.handshake(name))
+            .await
+            .map_err(|_| ClientError::HandshakeTimeout)??;
+        Ok((client, welcome))
+    }
+
+    async fn handshake(&mut self, name: &str) -> Result<Welcome, ClientError> {
+        let hello = Hello {
+            client_name: name.to_string(),
+        };
+        self.conn.send(&Frame::control(&hello)?).await?;
+        let reply = self.conn.recv().await.ok_or(ClientError::Closed)??;
         match reply.decode_control::<ServerHello>()? {
-            ServerHello::Welcome(welcome) => Ok((Client { framed }, *welcome)),
+            ServerHello::Welcome(welcome) => Ok(*welcome),
             ServerHello::Reject { reason } => Err(ClientError::Rejected(reason)),
         }
     }
 
+    /// The key of an engine on another machine; `None` for a local one.
+    pub fn engine_key(&self) -> Option<PublicKey> {
+        self.engine_key
+    }
+
+    /// True when this engine was met for the first time just now, and its
+    /// key taken on trust.
+    pub fn met_now(&self) -> bool {
+        self.met_now
+    }
+
+    /// How the link is doing. `None` for an engine on this machine.
+    pub fn link_stats(&self) -> Option<LinkStats> {
+        self.conn.link().stats()
+    }
+
     pub async fn send(&mut self, msg: &ClientMsg) -> Result<(), ClientError> {
-        self.framed.send(Frame::control(msg)?).await?;
+        self.conn.send(&Frame::control(msg)?).await?;
         Ok(())
     }
 
     /// Waits for the next message or media frame. `Ok(None)` means the engine
     /// closed the connection cleanly.
     pub async fn recv(&mut self) -> Result<Option<ServerEvent>, ClientError> {
-        match self.framed.next().await {
+        match self.conn.recv().await {
             None => Ok(None),
             Some(Err(err)) => Err(err.into()),
             Some(Ok(Frame::Media(header, payload))) => {

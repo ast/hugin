@@ -7,21 +7,23 @@ use anyhow::{Context, Result, anyhow};
 use clap::Parser;
 use hugin_dev_sim::SimDriver;
 use hugin_device::Driver;
-use hugin_engine::{Engine, bind_unix, serve_tcp, serve_unix};
+use hugin_engine::{Engine, bind_unix, serve_quic, serve_unix};
+use hugin_net::{Identity, QuicListener};
 use hugin_proto::{Command, Endpoint};
 use hugin_types::{DeviceArgs, Location};
 use std::path::PathBuf;
 use std::time::Duration;
-use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
 use tracing::{info, warn};
 
 #[derive(Debug, Parser)]
 #[command(version, about = "Hugin SDR engine daemon")]
 struct Args {
-    /// Where to listen: unix:PATH or tcp:HOST:PORT. May be given several
-    /// times. Defaults to the per-user Unix socket. TCP has no encryption or
-    /// authentication; bind it to localhost or a VPN interface.
+    /// Where to listen: unix:PATH, or quic:HOST:PORT for clients on other
+    /// machines (quic:0.0.0.0:7373 for every interface). May be given
+    /// several times. Defaults to the per-user Unix socket. QUIC is
+    /// encrypted, and each end shows a key of its own; for now a client
+    /// with any key is let in, so listen only where the network is yours.
     #[arg(long, value_name = "ENDPOINT")]
     listen: Vec<Endpoint>,
 
@@ -33,7 +35,7 @@ struct Args {
     device: Option<DeviceArgs>,
 
     /// Announce the engine on the local network by mDNS, under NAME or
-    /// else this machine's name, so that clients can find it. Needs a TCP
+    /// else this machine's name, so that clients can find it. Needs a QUIC
     /// listener. Remember that anyone who can reach that port controls
     /// the engine.
     #[arg(long, value_name = "NAME", num_args = 0..=1)]
@@ -86,7 +88,10 @@ async fn run(args: Args) -> Result<()> {
 
     let engine = Engine::start(drivers(), hugin_plugins::registry());
     let mut socket_files: Vec<PathBuf> = Vec::new();
-    let mut tcp_ports: Vec<u16> = Vec::new();
+    let mut quic_ports: Vec<u16> = Vec::new();
+    // Who this engine is to clients on other machines. Made when first
+    // needed, and then kept: clients remember it.
+    let mut identity: Option<Identity> = None;
     let mut reachable_from_outside = false;
     for endpoint in &endpoints {
         match endpoint {
@@ -96,14 +101,30 @@ async fn run(args: Args) -> Result<()> {
                 socket_files.push(path.clone());
                 tokio::spawn(serve_unix(listener, engine.handle()));
             }
-            Endpoint::Tcp(addr) => {
-                let listener = TcpListener::bind(addr.as_str())
+            Endpoint::Quic(addr) => {
+                let identity = match &identity {
+                    Some(identity) => identity,
+                    None => {
+                        let path = identity_path();
+                        let loaded = Identity::load_or_create(&path)?;
+                        info!(
+                            key = %loaded.public_key().fingerprint(),
+                            file = %path.display(),
+                            "this engine's key"
+                        );
+                        identity.insert(loaded)
+                    }
+                };
+                let bind = tokio::net::lookup_host(addr.as_str())
                     .await
-                    .with_context(|| format!("could not listen on {endpoint}"))?;
-                let local = listener.local_addr()?;
-                tcp_ports.push(local.port());
+                    .with_context(|| format!("could not listen on {endpoint}"))?
+                    .next()
+                    .with_context(|| format!("{endpoint} is no address of this machine"))?;
+                let listener = QuicListener::bind(bind, identity)?;
+                let local = listener.local_addr();
+                quic_ports.push(local.port());
                 reachable_from_outside |= !local.ip().is_loopback();
-                tokio::spawn(serve_tcp(listener, engine.handle()));
+                tokio::spawn(serve_quic(listener, engine.handle()));
             }
         }
         info!(%endpoint, "listening");
@@ -112,15 +133,16 @@ async fn run(args: Args) -> Result<()> {
     // Held until shutdown; dropping it withdraws the announcement.
     let _announcement = match args.announce {
         None => None,
-        Some(_) if tcp_ports.is_empty() => {
+        Some(_) if quic_ports.is_empty() => {
             return Err(anyhow!(
-                "--announce needs a TCP listener: add --listen tcp:HOST:PORT"
+                "--announce needs a QUIC listener: add --listen quic:0.0.0.0:7373"
             ));
         }
         Some(name) => {
             let name = name.unwrap_or_else(announcement::hostname);
-            let announcement = Announcement::start(&name, &tcp_ports)?;
-            info!(name, ports = ?tcp_ports, "announced by mDNS");
+            let key = identity.as_ref().map(Identity::public_key);
+            let announcement = Announcement::start(&name, &quic_ports, key)?;
+            info!(name, ports = ?quic_ports, "announced by mDNS");
             if !reachable_from_outside {
                 warn!("announced, but only listening on this machine: others will not get through");
             }
@@ -170,4 +192,14 @@ async fn run(args: Args) -> Result<()> {
         return Err(anyhow!("the engine's controller thread failed"));
     }
     Ok(())
+}
+
+/// Where the engine's key is kept: the service's state directory when
+/// systemd gives one, else the user's own.
+fn identity_path() -> PathBuf {
+    std::env::var_os("STATE_DIRECTORY")
+        .map(PathBuf::from)
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join("identity.key"))
+        .unwrap_or_else(Identity::default_path)
 }

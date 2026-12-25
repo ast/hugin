@@ -56,7 +56,7 @@ fn spectrum_queue(sample_rate: f64, block_len: usize) -> usize {
 struct ClientEntry {
     name: String,
     counters: Arc<ClientCounters>,
-    direct: mpsc::UnboundedSender<ServerMsg>,
+    direct: mpsc::Sender<ServerMsg>,
 }
 
 /// Sole owner of the engine state and of the receiver. Runs on its own
@@ -198,7 +198,6 @@ impl Controller {
             ClientMsg::Subscribe { .. }
             | ClientMsg::UpdateSub { .. }
             | ClientMsg::Unsubscribe { .. }
-            | ClientMsg::Report(_)
             | ClientMsg::Ping(_) => {}
             ClientMsg::Stats { req } => {
                 let stats = Box::new(self.stats());
@@ -747,7 +746,9 @@ impl Controller {
     fn send_direct(&self, client: ClientId, msg: ServerMsg) {
         if let Some(entry) = self.clients.get(&client) {
             // An error means the connection is closing; its Leave follows.
-            let _ = entry.direct.send(msg);
+            // So does one that is full: the client is far behind, and
+            // the controller waits for nobody.
+            let _ = entry.direct.try_send(msg);
         }
     }
 }

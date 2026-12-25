@@ -8,7 +8,7 @@ pub(crate) enum ControllerMsg {
     Join {
         name: String,
         /// For messages addressed to this client only.
-        direct: mpsc::UnboundedSender<ServerMsg>,
+        direct: mpsc::Sender<ServerMsg>,
         reply: oneshot::Sender<Joined>,
     },
     Client {

@@ -14,6 +14,7 @@ airspyhf = ["dep:hugin-dev-airspyhf"]
 [dependencies]
 hugin-engine.workspace = true
 hugin-proto.workspace = true
+hugin-net.workspace = true
 hugin-types.workspace = true
 hugin-device.workspace = true
 hugin-dev-sim.workspace = true

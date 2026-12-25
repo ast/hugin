@@ -22,7 +22,7 @@ impl EngineHandle {
     pub async fn join(
         &self,
         name: String,
-        direct: mpsc::UnboundedSender<ServerMsg>,
+        direct: mpsc::Sender<ServerMsg>,
     ) -> Result<Joined, EngineGone> {
         let (reply, joined) = oneshot::channel();
         self.tx

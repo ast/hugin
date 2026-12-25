@@ -1,0 +1,171 @@
+//! What the path between engine and client must hold up to: a client that
+//! stops taking what it is sent, and an engine that is not the one it was.
+
+#[path = "support/test_engine.rs"]
+mod test_engine;
+
+use hugin_client::{Client, ClientError, ServerEvent};
+use hugin_dev_sim::SimDriver;
+use hugin_net::{Identity, PublicKey};
+use hugin_proto::{ClientMsg, Command, Endpoint, ServerMsg, SpectrumSource, StreamSpec, Traces};
+use hugin_types::DeviceArgs;
+use std::time::{Duration, Instant};
+use test_engine::{TestEngine, Transport, both};
+
+async fn next_msg(client: &mut Client) -> ServerMsg {
+    loop {
+        let event = tokio::time::timeout(Duration::from_secs(10), client.recv())
+            .await
+            .expect("timed out waiting for the engine")
+            .expect("protocol error")
+            .expect("engine closed the connection");
+        if let ServerEvent::Msg(msg) = event {
+            return msg;
+        }
+    }
+}
+
+async fn ok(client: &mut Client, cmd: Command) {
+    client.send(&ClientMsg::Cmd { req: 9, cmd }).await.unwrap();
+    loop {
+        if let ServerMsg::CmdResult { req: 9, result } = next_msg(client).await {
+            result.expect("command refused");
+            return;
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_client_that_stops_reading_holds_nobody_up() {
+    both(async |transport| {
+        let engine = TestEngine::start(transport, vec![Box::new(SimDriver)]);
+        let (mut stalled, _) = engine.connect("stalled").await;
+        ok(&mut stalled, Command::OpenDevice(DeviceArgs::new("sim"))).await;
+        ok(&mut stalled, Command::StartStream).await;
+        // Wide rows, as fast as they come: more than any socket buffers
+        // for long.
+        let spec = StreamSpec::Spectrum {
+            source: SpectrumSource::Wideband,
+            f_lo: 7_000_000.0,
+            f_hi: 7_190_000.0,
+            bins: 4096,
+            max_fps: 60,
+            traces: Traces {
+                max: true,
+                avg: true,
+                min: true,
+            },
+        };
+        for sub in 0..16 {
+            let spec = spec.clone();
+            stalled
+                .send(&ClientMsg::Subscribe { sub, spec })
+                .await
+                .unwrap();
+            loop {
+                if let ServerMsg::SubResult { result, .. } = next_msg(&mut stalled).await {
+                    result.expect("subscription refused");
+                    break;
+                }
+            }
+        }
+        // From here on it takes nothing.
+
+        let (mut other, _) = engine.connect("other").await;
+        let mut slowest = Duration::ZERO;
+        let mut missed = 0;
+        let started = Instant::now();
+        while started.elapsed() < Duration::from_secs(4) {
+            let asked = Instant::now();
+            other.send(&ClientMsg::Ping(1)).await.unwrap();
+            assert_eq!(next_msg(&mut other).await, ServerMsg::Pong(1));
+            slowest = slowest.max(asked.elapsed());
+
+            other.send(&ClientMsg::Stats { req: 2 }).await.unwrap();
+            let ServerMsg::Stats { stats, .. } = next_msg(&mut other).await else {
+                panic!("expected the statistics");
+            };
+            // Either its rows are being skipped and counted, or it has
+            // been let go for being too far behind. Both are in order;
+            // waiting for it is not.
+            match stats.clients.iter().find(|client| client.name == "stalled") {
+                Some(client) => missed = client.spectrum_rows_missed,
+                None => missed = u64::MAX,
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(
+            slowest < Duration::from_millis(250),
+            "{transport:?}: a ping took {slowest:?}"
+        );
+        assert!(
+            missed > 0,
+            "{transport:?}: the stalled client missed nothing"
+        );
+        drop(stalled);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_engine_is_remembered_when_first_met() {
+    let engine = TestEngine::start(Transport::Quic, Vec::new());
+    let (first, _) = engine.connect("first").await;
+    assert!(first.met_now());
+    let key = first.engine_key().expect("an engine over QUIC has a key");
+
+    let (again, _) = engine.connect("again").await;
+    assert!(!again.met_now());
+    assert_eq!(again.engine_key(), Some(key));
+
+    let Endpoint::Quic(addr) = &engine.endpoint else {
+        unreachable!()
+    };
+    let known = std::fs::read_to_string(&engine.net.known_engines).unwrap();
+    assert_eq!(known, format!("{addr} {}\n", key.to_text()));
+}
+
+#[tokio::test]
+async fn an_engine_with_another_key_than_last_time_is_refused() {
+    let engine = TestEngine::start(Transport::Quic, Vec::new());
+    let Endpoint::Quic(addr) = &engine.endpoint else {
+        unreachable!()
+    };
+    // As if another engine had been met at this address before.
+    let before: PublicKey = Identity::generate().public_key();
+    std::fs::create_dir_all(engine.net.known_engines.parent().unwrap()).unwrap();
+    std::fs::write(
+        &engine.net.known_engines,
+        format!("{addr} {}\n", before.to_text()),
+    )
+    .unwrap();
+
+    let err = Client::connect_with(&engine.endpoint, "wary", &engine.net)
+        .await
+        .err()
+        .expect("connected to an engine with a changed key");
+    let ClientError::EngineKeyChanged { pinned, found, .. } = &err else {
+        panic!("{err}");
+    };
+    assert_eq!(*pinned, before.fingerprint());
+    assert_ne!(found, pinned);
+    // What is said tells both keys and where the remembered one is kept.
+    let text = err.to_string();
+    assert!(
+        text.contains(&pinned.to_string()) && text.contains(&found.to_string()),
+        "{text}"
+    );
+    assert!(text.contains("known_engines"), "{text}");
+    // Nothing was changed by the attempt.
+    let known = std::fs::read_to_string(&engine.net.known_engines).unwrap();
+    assert_eq!(known, format!("{addr} {}\n", before.to_text()));
+}
+
+#[tokio::test]
+async fn a_local_engine_has_no_key_and_needs_none() {
+    let engine = TestEngine::start(Transport::Unix, Vec::new());
+    let (client, _) = engine.connect("local").await;
+    assert_eq!(client.engine_key(), None);
+    assert!(client.link_stats().is_none());
+    assert!(!engine.net.identity.exists());
+}

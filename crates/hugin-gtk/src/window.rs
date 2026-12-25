@@ -119,7 +119,7 @@ impl Window {
             Some(Codec::Opus) => AudioCodec::Opus {
                 bitrate: OPUS_BITRATE,
             },
-            None if matches!(endpoint, Endpoint::Tcp(_)) => AudioCodec::Opus {
+            None if matches!(endpoint, Endpoint::Quic(_)) => AudioCodec::Opus {
                 bitrate: OPUS_BITRATE,
             },
             None => AudioCodec::Pcm16,

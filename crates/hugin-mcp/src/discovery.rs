@@ -20,7 +20,7 @@ pub fn endpoint(addresses: &[IpAddr], port: u16) -> Option<Endpoint> {
         .iter()
         .find(|address| address.is_ipv4())
         .or(addresses.first())?;
-    Some(Endpoint::Tcp(match address {
+    Some(Endpoint::Quic(match address {
         IpAddr::V4(v4) => format!("{v4}:{port}"),
         IpAddr::V6(v6) => format!("[{v6}]:{port}"),
     }))
@@ -90,11 +90,11 @@ mod tests {
         let v6: IpAddr = "fe80::1".parse().unwrap();
         assert_eq!(
             endpoint(&[v6, v4], 7373),
-            Some(Endpoint::Tcp("192.168.1.9:7373".into()))
+            Some(Endpoint::Quic("192.168.1.9:7373".into()))
         );
         assert_eq!(
             endpoint(&[v6], 7373),
-            Some(Endpoint::Tcp("[fe80::1]:7373".into()))
+            Some(Endpoint::Quic("[fe80::1]:7373".into()))
         );
         assert_eq!(endpoint(&[], 7373), None);
     }
@@ -141,7 +141,7 @@ mod tests {
         wait_until(true);
         let engine = listed(&registry).unwrap();
         assert_eq!(engine.source, Source::Discovered);
-        assert!(matches!(&engine.endpoint, Endpoint::Tcp(addr) if addr.ends_with(":7373")));
+        assert!(matches!(&engine.endpoint, Endpoint::Quic(addr) if addr.ends_with(":7373")));
 
         let _ = announcer.unregister(&fullname).unwrap().recv();
         wait_until(false);

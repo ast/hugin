@@ -29,7 +29,6 @@ mod media_header;
 mod media_kind;
 mod preamble;
 mod proto_error;
-mod receiver_report;
 mod server_hello;
 mod server_msg;
 mod spectrum_config;
@@ -39,7 +38,6 @@ mod state_change;
 mod stream_spec;
 mod stream_stats;
 mod sub_info;
-mod time_anchor;
 mod traces;
 mod welcome;
 mod window_kind;
@@ -64,7 +62,6 @@ pub use media_header::MediaHeader;
 pub use media_kind::MediaKind;
 pub use preamble::{exchange_preamble, read_preamble, write_preamble};
 pub use proto_error::ProtoError;
-pub use receiver_report::ReceiverReport;
 pub use server_hello::ServerHello;
 pub use server_msg::ServerMsg;
 pub use spectrum_config::SpectrumConfig;
@@ -74,7 +71,6 @@ pub use state_change::StateChange;
 pub use stream_spec::StreamSpec;
 pub use stream_stats::StreamStats;
 pub use sub_info::SubInfo;
-pub use time_anchor::TimeAnchor;
 pub use traces::Traces;
 pub use welcome::Welcome;
 pub use window_kind::WindowKind;
@@ -84,11 +80,14 @@ pub use worker_stats::WorkerStats;
 pub const MAGIC: [u8; 4] = *b"HUGN";
 
 /// Both sides must use exactly the same version.
-pub const PROTO_VERSION: u16 = 10;
+pub const PROTO_VERSION: u16 = 11;
 
-/// The mDNS service type under which an engine listening on TCP may
+/// The UDP port an engine listens on when none is given.
+pub const DEFAULT_PORT: u16 = 7373;
+
+/// The mDNS service type under which an engine listening for QUIC may
 /// announce itself on the local network.
-pub const MDNS_SERVICE: &str = "_hugin._tcp.local.";
+pub const MDNS_SERVICE: &str = "_hugin._udp.local.";
 
 /// Largest frame body (tag byte included) either side will send or accept.
 pub const MAX_FRAME_LEN: usize = 1 << 20;

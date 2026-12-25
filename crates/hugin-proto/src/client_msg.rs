@@ -1,4 +1,4 @@
-use crate::{Command, ReceiverReport, StreamSpec};
+use crate::{Command, StreamSpec};
 use serde::{Deserialize, Serialize};
 
 /// Everything a client sends after the handshake.
@@ -22,7 +22,6 @@ pub enum ClientMsg {
     Unsubscribe {
         sub: u32,
     },
-    Report(ReceiverReport),
     /// Echoed back as `ServerMsg::Pong` with the same value, by the
     /// connection itself: measures the way there and back.
     Ping(u64),

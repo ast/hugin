@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 #[derive(Debug, Parser)]
 #[command(version, about = "Command-line client for the Hugin engine")]
 struct Args {
-    /// Engine to connect to: unix:PATH or tcp:HOST:PORT. Defaults to the
+    /// Engine to connect to: unix:PATH or quic:HOST:PORT. Defaults to the
     /// per-user Unix socket.
     #[arg(long, short, value_name = "ENDPOINT", global = true)]
     connect: Option<Endpoint>,

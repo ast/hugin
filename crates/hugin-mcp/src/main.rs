@@ -27,7 +27,7 @@ fn named_engine(text: &str) -> Result<(String, Endpoint), String> {
     about = "MCP server for measuring and controlling hugind engines"
 )]
 struct Args {
-    /// An engine to know by name: NAME=unix:PATH or NAME=tcp:HOST:PORT.
+    /// An engine to know by name: NAME=unix:PATH or NAME=quic:HOST:PORT.
     /// May be given several times. The engine on this machine's per-user
     /// socket is always known, as "local".
     #[arg(long, value_name = "NAME=ENDPOINT", value_parser = named_engine)]

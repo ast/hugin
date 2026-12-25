@@ -1,5 +1,5 @@
 //! The Hugin engine: owns the receiver and all DSP, and serves clients over
-//! Unix or TCP sockets.
+//! Unix sockets or QUIC.
 //!
 //! A single controller thread owns the engine state. Connections run on the
 //! tokio runtime and talk to it through an `EngineHandle`. Samples flow from
@@ -32,11 +32,11 @@ mod worker_meter;
 pub use audio_packet::AudioPacket;
 pub use client_counters::ClientCounters;
 pub use conn_error::ConnError;
-pub use connection::run_connection;
+pub use connection::{DIRECT_QUEUE, run_connection};
 pub use engine::Engine;
 pub use engine_gone::EngineGone;
 pub use engine_handle::EngineHandle;
 pub use joined::Joined;
-pub use server::{bind_unix, serve_tcp, serve_unix};
+pub use server::{bind_unix, serve_quic, serve_unix};
 pub use spectrum_row::SpectrumRow;
 pub use state_event::StateEvent;

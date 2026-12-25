@@ -1,6 +1,5 @@
 //! Client side of the Hugin protocol, without any GUI dependencies.
 
-mod async_stream;
 #[cfg(feature = "playback")]
 mod audio_decoder;
 #[cfg(feature = "playback")]
@@ -10,12 +9,12 @@ mod audio_sink;
 mod client;
 mod client_error;
 mod jitter_buffer;
+mod net_config;
 mod pcm;
 #[cfg(any(feature = "playback", test))]
 mod sample_ring;
 mod server_event;
 
-pub use async_stream::AsyncStream;
 #[cfg(feature = "playback")]
 pub use audio_decoder::AudioDecoder;
 #[cfg(feature = "playback")]
@@ -25,5 +24,6 @@ pub use audio_sink::AudioSink;
 pub use client::Client;
 pub use client_error::ClientError;
 pub use jitter_buffer::JitterBuffer;
+pub use net_config::NetConfig;
 pub use pcm::{SAMPLE_RATE, decode_pcm16, write_wav};
 pub use server_event::ServerEvent;

@@ -104,7 +104,7 @@ impl Registry {
             .get(LOCAL)
             .is_some_and(|entry| match &entry.endpoint {
                 Endpoint::Unix(path) => !path.exists(),
-                Endpoint::Tcp(_) => false,
+                Endpoint::Quic(_) => false,
             });
         engines
             .iter()
@@ -144,7 +144,7 @@ impl Registry {
                 let endpoint: Endpoint = wanted.parse().map_err(|_| {
                     format!(
                         "no engine is called '{wanted}' (known: {}), and it is not an \
-                         endpoint (unix:PATH or tcp:HOST:PORT)",
+                         endpoint (unix:PATH or quic:HOST:PORT)",
                         names()
                     )
                 })?;
@@ -195,7 +195,7 @@ mod tests {
     use super::*;
 
     fn tcp(addr: &str) -> Endpoint {
-        Endpoint::Tcp(addr.to_string())
+        Endpoint::Quic(addr.to_string())
     }
 
     fn nowhere() -> Endpoint {
@@ -237,7 +237,7 @@ mod tests {
     #[test]
     fn an_endpoint_serves_as_a_name() {
         let registry = Registry::with_local(Vec::new(), nowhere());
-        let named = registry.resolve(Some("tcp:10.0.0.7:7373")).unwrap();
+        let named = registry.resolve(Some("quic:10.0.0.7:7373")).unwrap();
         assert_eq!(named.endpoint, tcp("10.0.0.7:7373"));
         assert_eq!(named.source, Source::Named);
         // And is remembered.
@@ -245,7 +245,7 @@ mod tests {
             registry
                 .list()
                 .iter()
-                .any(|engine| engine.name == "tcp:10.0.0.7:7373")
+                .any(|engine| engine.name == "quic:10.0.0.7:7373")
         );
     }
 

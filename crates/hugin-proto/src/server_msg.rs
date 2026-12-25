@@ -1,4 +1,4 @@
-use crate::{EngineStats, StateChange, SubInfo, TimeAnchor};
+use crate::{EngineStats, StateChange, SubInfo};
 use hugin_types::{ClientId, PluginEvent};
 use serde::{Deserialize, Serialize};
 
@@ -36,6 +36,5 @@ pub enum ServerMsg {
         req: u32,
         stats: Box<EngineStats>,
     },
-    Time(TimeAnchor),
     Pong(u64),
 }

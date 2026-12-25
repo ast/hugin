@@ -4,12 +4,15 @@ use std::str::FromStr;
 
 /// Where the engine listens or a client connects.
 ///
-/// Written as `unix:/path/to/socket` or `tcp:host:port`. A bare string
-/// containing `/` is taken as a Unix socket path.
+/// Written as `unix:/path/to/socket` or `quic:host:port` (the port may be
+/// left out). A bare string containing `/` is taken as a Unix socket path.
+/// Between machines there is only QUIC: nothing goes over a network that
+/// is not encrypted and does not know who is at the other end.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Endpoint {
     Unix(PathBuf),
-    Tcp(String),
+    /// `host:port`.
+    Quic(String),
 }
 
 impl Endpoint {
@@ -32,15 +35,33 @@ impl FromStr for Endpoint {
                 return Err("empty Unix socket path".into());
             }
             Ok(Endpoint::Unix(PathBuf::from(path)))
-        } else if let Some(addr) = s.strip_prefix("tcp:") {
-            if !addr.contains(':') {
-                return Err(format!("TCP endpoint '{addr}' needs host:port"));
+        } else if let Some(addr) = s.strip_prefix("quic:") {
+            if addr.is_empty() || addr.starts_with(':') {
+                return Err(format!("QUIC endpoint '{s}' needs a host"));
             }
-            Ok(Endpoint::Tcp(addr.to_string()))
+            // A port is what follows the last colon, unless that colon is
+            // inside a bare or bracketed IPv6 address.
+            let has_port = match addr.rsplit_once(':') {
+                Some((host, port)) => {
+                    port.parse::<u16>().is_ok() && (!host.contains(':') || host.ends_with(']'))
+                }
+                None => false,
+            };
+            Ok(Endpoint::Quic(if has_port {
+                addr.to_string()
+            } else {
+                format!("{addr}:{}", crate::DEFAULT_PORT)
+            }))
+        } else if s.starts_with("tcp:") {
+            Err(format!(
+                "'{s}': plain TCP is gone, as it let anyone in; use quic:HOST:PORT"
+            ))
         } else if s.contains('/') {
             Ok(Endpoint::Unix(PathBuf::from(s)))
         } else {
-            Err(format!("endpoint '{s}' must be unix:PATH or tcp:HOST:PORT"))
+            Err(format!(
+                "endpoint '{s}' must be unix:PATH or quic:HOST:PORT"
+            ))
         }
     }
 }
@@ -49,7 +70,7 @@ impl fmt::Display for Endpoint {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Endpoint::Unix(path) => write!(f, "unix:{}", path.display()),
-            Endpoint::Tcp(addr) => write!(f, "tcp:{addr}"),
+            Endpoint::Quic(addr) => write!(f, "quic:{addr}"),
         }
     }
 }
@@ -64,16 +85,37 @@ mod tests {
         assert_eq!(unix, Endpoint::Unix("/run/hugin.sock".into()));
         assert_eq!(unix.to_string(), "unix:/run/hugin.sock");
 
-        let tcp: Endpoint = "tcp:127.0.0.1:7355".parse().unwrap();
-        assert_eq!(tcp, Endpoint::Tcp("127.0.0.1:7355".into()));
-        assert_eq!(tcp.to_string(), "tcp:127.0.0.1:7355");
+        let quic: Endpoint = "quic:127.0.0.1:7355".parse().unwrap();
+        assert_eq!(quic, Endpoint::Quic("127.0.0.1:7355".into()));
+        assert_eq!(quic.to_string(), "quic:127.0.0.1:7355");
 
         assert_eq!(
             "/tmp/h.sock".parse::<Endpoint>().unwrap(),
             Endpoint::Unix("/tmp/h.sock".into())
         );
-        assert!("tcp:localhost".parse::<Endpoint>().is_err());
+        assert!("quic:".parse::<Endpoint>().is_err());
         assert!("localhost".parse::<Endpoint>().is_err());
         assert!("unix:".parse::<Endpoint>().is_err());
+    }
+
+    #[test]
+    fn a_quic_endpoint_without_a_port_gets_the_usual_one() {
+        for (text, addr) in [
+            ("quic:shack.local", "shack.local:7373"),
+            ("quic:shack.local:7000", "shack.local:7000"),
+            ("quic:[fe80::1]", "[fe80::1]:7373"),
+            ("quic:[fe80::1]:7000", "[fe80::1]:7000"),
+        ] {
+            assert_eq!(
+                text.parse::<Endpoint>().unwrap(),
+                Endpoint::Quic(addr.into())
+            );
+        }
+    }
+
+    #[test]
+    fn plain_tcp_is_refused_with_what_to_use_instead() {
+        let err = "tcp:shack:7373".parse::<Endpoint>().unwrap_err();
+        assert!(err.contains("quic:"), "{err}");
     }
 }

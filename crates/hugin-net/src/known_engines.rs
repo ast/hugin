@@ -59,12 +59,18 @@ impl KnownEngines {
         config.join("hugin").join("known_engines")
     }
 
-    /// The last line for an address is the one that counts.
+    /// The key remembered for an address. The last line for it is the
+    /// one that counts.
+    pub fn pinned(&self, host: &str) -> Option<PublicKey> {
+        let (_, key) = self.entries.iter().rev().find(|(known, _)| known == host)?;
+        Some(*key)
+    }
+
     pub fn check(&self, host: &str, key: &PublicKey) -> Known {
-        match self.entries.iter().rev().find(|(known, _)| known == host) {
+        match self.pinned(host).as_ref() {
             None => Known::New,
-            Some((_, pinned)) if pinned == key => Known::Same,
-            Some((_, pinned)) => Known::Changed { pinned: *pinned },
+            Some(pinned) if pinned == key => Known::Same,
+            Some(pinned) => Known::Changed { pinned: *pinned },
         }
     }
 

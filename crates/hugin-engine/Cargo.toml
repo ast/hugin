@@ -7,11 +7,13 @@ publish.workspace = true
 [dependencies]
 hugin-types.workspace = true
 hugin-proto.workspace = true
+hugin-net.workspace = true
 hugin-buf.workspace = true
 hugin-device.workspace = true
 hugin-dsp.workspace = true
 hugin-plugin-api.workspace = true
 arc-swap.workspace = true
+serde.workspace = true
 bytes.workspace = true
 num-complex.workspace = true
 opus.workspace = true
@@ -27,6 +29,7 @@ tracing.workspace = true
 hugin-dev-sim.workspace = true
 hugin-plugins.workspace = true
 hugin-client.workspace = true
+hugin-net.workspace = true
 tempfile.workspace = true
 
 [lints]

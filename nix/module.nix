@@ -100,9 +100,8 @@ in
     environment.systemPackages = [ cfg.package ];
 
     networking.firewall.interfaces = lib.genAttrs cfg.interfaces (_: {
-      allowedTCPPorts = [ cfg.port ];
-      # The engine answers mDNS queries itself.
-      allowedUDPPorts = lib.optional cfg.announce 5353;
+      # QUIC, and the mDNS queries the engine answers itself.
+      allowedUDPPorts = [ cfg.port ] ++ lib.optional cfg.announce 5353;
     });
 
     systemd.services.hugind = {
@@ -123,7 +122,7 @@ in
               "--listen"
               "unix:${socket}"
               "--listen"
-              "tcp:${cfg.address}:${toString cfg.port}"
+              "quic:${cfg.address}:${toString cfg.port}"
             ]
             (lib.optionals (cfg.device != null) [
               "--device"

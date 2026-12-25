@@ -1,12 +1,12 @@
 use crate::{EngineHandle, run_connection};
+use hugin_net::{QuicListener, ServerConn};
 use std::fs::DirBuilder;
 use std::io;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::Path;
 use std::time::Duration;
-use tokio::io::{AsyncRead, AsyncWrite};
-use tokio::net::{TcpListener, UnixListener};
-use tracing::{debug, warn};
+use tokio::net::UnixListener;
+use tracing::{debug, info, warn};
 
 /// Binds the engine's Unix socket, creating its directory (mode 0700) and
 /// replacing a socket file left behind by a dead engine. Fails with
@@ -33,33 +33,28 @@ pub fn bind_unix(path: &Path) -> io::Result<UnixListener> {
 pub async fn serve_unix(listener: UnixListener, engine: EngineHandle) {
     loop {
         match listener.accept().await {
-            Ok((stream, _)) => spawn_connection(stream, engine.clone(), "unix".to_string()),
+            Ok((stream, _)) => spawn_connection(
+                ServerConn::from_stream(stream),
+                engine.clone(),
+                "unix".to_string(),
+            ),
             Err(err) => accept_failed(err).await,
         }
     }
 }
 
-/// Accepts clients on a TCP socket until the task is cancelled.
-pub async fn serve_tcp(listener: TcpListener, engine: EngineHandle) {
-    loop {
-        match listener.accept().await {
-            Ok((stream, peer)) => {
-                if let Err(err) = stream.set_nodelay(true) {
-                    warn!(%peer, %err, "could not set TCP_NODELAY");
-                }
-                spawn_connection(stream, engine.clone(), peer.to_string());
-            }
-            Err(err) => accept_failed(err).await,
-        }
+/// Accepts clients over QUIC until the listener is closed. Each has
+/// shown a key of its own; which it is, is logged.
+pub async fn serve_quic(listener: QuicListener, engine: EngineHandle) {
+    while let Some((conn, peer)) = listener.accept().await {
+        info!(addr = %peer.addr, key = %peer.key.fingerprint(), "client connected");
+        spawn_connection(conn, engine.clone(), peer.addr.to_string());
     }
 }
 
-fn spawn_connection<S>(stream: S, engine: EngineHandle, peer: String)
-where
-    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
-{
+fn spawn_connection(conn: ServerConn, engine: EngineHandle, peer: String) {
     tokio::spawn(async move {
-        match run_connection(stream, engine).await {
+        match run_connection(conn, engine).await {
             Ok(()) => debug!(peer, "connection closed"),
             // A peer that just goes away (including the liveness probe in
             // `bind_unix`) is not worth a warning.
