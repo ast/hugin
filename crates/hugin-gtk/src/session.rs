@@ -676,6 +676,9 @@ impl Session {
             } else {
                 0
             },
+            // Known to the window too, which fetches.
+            activity: String::new(),
+            data_problem: String::new(),
         }
     }
 }

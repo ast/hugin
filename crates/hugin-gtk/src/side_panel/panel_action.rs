@@ -7,6 +7,8 @@ use std::rc::Rc;
 #[derive(Debug, Clone, PartialEq)]
 pub enum PanelAction {
     ChannelParam(String, ParamValue),
+    /// Use the demodulator with this id.
+    Mode(String),
     /// Use the filter preset with this index among those shown.
     Preset(usize),
     DeviceParam(String, ParamValue),

@@ -14,6 +14,8 @@ mod imp {
         /// Shown with a fault, and only then.
         pub(super) icon: gtk::Image,
         pub(super) message: gtk::Label,
+        /// What is being done beside receiving, before the cautions.
+        pub(super) activity: gtk::Label,
         /// What is not as wanted, at the end of the line.
         pub(super) cautions: gtk::Label,
     }
@@ -49,6 +51,8 @@ mod imp {
             self.cautions.add_css_class("status-caution");
             obj.append(&self.icon);
             obj.append(&self.message);
+            self.activity.set_xalign(1.0);
+            obj.append(&self.activity);
             obj.append(&self.cautions);
         }
     }
@@ -85,6 +89,7 @@ impl StatusBar {
                 imp.message.remove_css_class(class);
             }
         }
+        imp.activity.set_text(status.activity());
         imp.cautions.set_text(&status.cautions());
     }
 }

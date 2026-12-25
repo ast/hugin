@@ -1,5 +1,5 @@
-//! The controls above the display: what is listened to and how, the
-//! receiver's centre frequency, and the volume.
+//! The line above the display: the frequency listened to, the receiver's
+//! centre frequency, how strong the signal is, and the volume.
 
 mod top_bar_action;
 
@@ -12,7 +12,6 @@ use crate::theme::{GAP, GAP_WIDE, MARGIN};
 use gtk::glib;
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
-use hugin_proto::DemodDesc;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -41,21 +40,6 @@ mod imp {
         pub(super) tuned: FrequencyDisplay,
         /// The frequency the receiver hardware is centred on.
         pub(super) center: FrequencyDisplay,
-        pub(super) mode: gtk::DropDown,
-        pub(super) mode_names: gtk::StringList,
-        /// Demodulator ids, in the order of the mode selector.
-        pub(super) modes: RefCell<Vec<String>>,
-        pub(super) filter: gtk::DropDown,
-        pub(super) filter_names: gtk::StringList,
-        /// The presets in the filter selector, which ends with an entry
-        /// for settings that are none of them.
-        pub(super) presets: RefCell<Vec<String>>,
-        /// The mode and the filter entry last shown or chosen. A selection
-        /// equal to these is no news: GTK may report a selection the
-        /// program made only after the program is done making it, when it
-        /// can no longer be told from the user's.
-        pub(super) known_mode: RefCell<Option<String>>,
-        pub(super) known_filter: Cell<Option<usize>>,
         pub(super) volume: gtk::Scale,
         pub(super) mute: gtk::ToggleButton,
         pub(super) meter: LevelMeter,
@@ -69,20 +53,10 @@ mod imp {
 
     impl Default for TopBar {
         fn default() -> Self {
-            let mode_names = gtk::StringList::new(&[]);
-            let filter_names = gtk::StringList::new(&[]);
             TopBar {
-                filter: gtk::DropDown::new(Some(filter_names.clone()), gtk::Expression::NONE),
-                filter_names,
-                presets: RefCell::new(Vec::new()),
-                known_mode: RefCell::new(None),
-                known_filter: Cell::new(None),
                 panel_toggle: gtk::ToggleButton::new(),
                 tuned: FrequencyDisplay::new(2.3),
-                center: FrequencyDisplay::new(1.25),
-                mode: gtk::DropDown::new(Some(mode_names.clone()), gtk::Expression::NONE),
-                mode_names,
-                modes: RefCell::new(Vec::new()),
+                center: FrequencyDisplay::new(1.6),
                 volume: gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, 1.0, 0.01),
                 mute: gtk::ToggleButton::new(),
                 meter: LevelMeter::new(),
@@ -124,14 +98,6 @@ mod imp {
             self.center.set_tooltip_text(Some(
                 "Centre frequency of the receiver hardware. Changed like the tuned frequency.",
             ));
-            self.mode.set_tooltip_text(Some("Demodulator"));
-            self.mode.set_valign(gtk::Align::Center);
-            self.filter.set_tooltip_text(Some(
-                "Filter width. The settings panel has the individual settings, and the edges \
-                 of the passband can be dragged on the display.",
-            ));
-            self.filter.set_valign(gtk::Align::Center);
-            self.filter.set_visible(false);
             self.volume.set_draw_value(false);
             self.volume.set_width_request(140);
             self.volume.set_valign(gtk::Align::Center);
@@ -144,7 +110,7 @@ mod imp {
                 .set_tooltip_text(Some("Silence the sound, or let it be heard again"));
 
             // What is heard, large and first; what the hardware is set to,
-            // smaller and apart. Each has its caption, so neither can be
+            // smaller beside it. Each has its caption, so neither can be
             // taken for the other.
             let captioned = |caption: &str, display: &FrequencyDisplay| {
                 let label = legend(caption);
@@ -158,9 +124,7 @@ mod imp {
             spacer.set_hexpand(true);
             obj.append(&self.panel_toggle);
             obj.append(&captioned("Tuned · Hz", &self.tuned));
-            // The mode belongs to the tuned channel, so it sits beside it.
-            obj.append(&self.mode);
-            obj.append(&self.filter);
+            obj.append(&captioned("Receiver centre · Hz", &self.center));
             // How strong what is heard is, beside what it is.
             self.level.add_css_class("numeric");
             self.level.set_xalign(1.0);
@@ -179,7 +143,6 @@ mod imp {
             signal.append(&reading);
             obj.append(&signal);
             obj.append(&spacer);
-            obj.append(&captioned("Receiver centre · Hz", &self.center));
             let sound = gtk::Box::new(gtk::Orientation::Horizontal, 0);
             sound.append(&self.mute);
             sound.append(&self.volume);
@@ -217,35 +180,6 @@ mod imp {
                 #[weak]
                 obj,
                 move |hz| obj.imp().emit(TopBarAction::Center(hz))
-            ));
-            self.mode.connect_selected_notify(glib::clone!(
-                #[weak]
-                obj,
-                move |_| {
-                    let imp = obj.imp();
-                    let Some(mode) = obj.mode() else { return };
-                    if imp.syncing.get() || imp.known_mode.borrow().as_ref() == Some(&mode) {
-                        return;
-                    }
-                    *imp.known_mode.borrow_mut() = Some(mode.clone());
-                    imp.emit(TopBarAction::Mode(mode));
-                }
-            ));
-            self.filter.connect_selected_notify(glib::clone!(
-                #[weak]
-                obj,
-                move |filter| {
-                    let imp = obj.imp();
-                    let index = filter.selected() as usize;
-                    if imp.syncing.get() || imp.known_filter.get() == Some(index) {
-                        return;
-                    }
-                    imp.known_filter.set(Some(index));
-                    // The last entry stands for settings that are no preset.
-                    if index < imp.presets.borrow().len() {
-                        imp.emit(TopBarAction::Preset(index));
-                    }
-                }
             ));
             self.volume.connect_value_changed(glib::clone!(
                 #[weak]
@@ -294,59 +228,6 @@ impl TopBar {
         let was = imp.syncing.replace(true);
         set(imp);
         imp.syncing.set(was);
-    }
-
-    /// Fills the mode selector with the engine's demodulators.
-    pub fn set_modes(&self, demods: &[DemodDesc]) {
-        self.quietly(|imp| {
-            let names: Vec<&str> = demods.iter().map(|demod| demod.name.as_str()).collect();
-            imp.mode_names.splice(0, imp.mode_names.n_items(), &names);
-            *imp.modes.borrow_mut() = demods.iter().map(|demod| demod.id.clone()).collect();
-        });
-    }
-
-    /// The id of the demodulator chosen in the mode selector.
-    pub fn mode(&self) -> Option<String> {
-        let imp = self.imp();
-        imp.modes
-            .borrow()
-            .get(imp.mode.selected() as usize)
-            .cloned()
-    }
-
-    /// Shows `demod` in the mode selector.
-    pub fn show_mode(&self, demod: &str) {
-        self.quietly(|imp| {
-            let index = imp.modes.borrow().iter().position(|id| id == demod);
-            if let Some(index) = index {
-                *imp.known_mode.borrow_mut() = Some(demod.to_string());
-                if imp.mode.selected() != index as u32 {
-                    imp.mode.set_selected(index as u32);
-                }
-            }
-        });
-    }
-
-    /// Shows the filter presets of the current mode by their labels, and
-    /// which of them is in use, if any. Without a channel there is nothing
-    /// to set.
-    pub fn show_presets(&self, labels: &[String], active: Option<usize>, has_channel: bool) {
-        self.quietly(|imp| {
-            if *imp.presets.borrow() != labels {
-                let mut names: Vec<&str> = labels.iter().map(String::as_str).collect();
-                names.push("Custom");
-                imp.filter_names
-                    .splice(0, imp.filter_names.n_items(), &names);
-                *imp.presets.borrow_mut() = labels.to_vec();
-            }
-            imp.filter.set_visible(!labels.is_empty());
-            imp.filter.set_sensitive(has_channel);
-            let index = active.unwrap_or(labels.len());
-            imp.known_filter.set(Some(index));
-            if imp.filter.selected() != index as u32 {
-                imp.filter.set_selected(index as u32);
-            }
-        });
     }
 
     /// Shows the tuned frequency: `dimmed` when there is no channel yet,

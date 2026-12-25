@@ -148,7 +148,9 @@ the scale layer was recorded three times and the band layer twice.
   saved with the rest; the panel and the display share a `gtk::Paned`.
 - The status line (`Status::message`, `cautions`) has a severity: a
   fault is red with an icon, what is merely not as wanted stands at the
-  right in amber. When the display has nothing to show (connecting, no
+  right in amber. A fetch is told of at the right too (`DataNote`,
+  `Status::activity`): that it is under way, then for a few seconds
+  that it went well, or in amber why it did not. When the display has nothing to show (connecting, no
   receiver, a fault), `Notice` says so over it (`Status::notice`).
 - The waterfall's colours are a `Palette` (`palette.rs`, stops written
   here; `DisplaySettings.palette`, action `palette`). Peak hold is a
@@ -308,7 +310,9 @@ not depend on it. It fetches two things:
   keeps a client with its engine; feature `discovery` finds engines by the
   names they announce (`EngineRef`, `Discovery`).
 - `hugin-gtk` — GTK4 client: OpenGL spectrum and waterfall in a `GtkGLArea`,
-  one channel with mode and filter selectors and audio. Everything it can
+  one channel with audio, its mode and filter set in the panel's
+  "Channel" section and nowhere else; the top bar is for what is read
+  (tuned frequency, receiver centre, level) and the volume. Everything it can
   do is an action (see below). Widgets are GObject
   subclasses (`SpectrumView`, `TopBar`, `SidePanel` and its sections,
   `StatusBar`) that report what the user does as action enums through a

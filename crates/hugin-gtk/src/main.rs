@@ -6,6 +6,7 @@ mod actions;
 mod annotation_settings;
 mod args;
 mod context_menu;
+mod data_note;
 mod display_settings;
 mod edit;
 mod format;

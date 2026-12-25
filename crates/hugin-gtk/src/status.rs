@@ -33,6 +33,11 @@ pub struct Status {
     pub audio_error: String,
     /// Times the sound has broken up, if it did so lately.
     pub audio_dropouts: u64,
+    /// What the program is doing beside receiving, or has just done:
+    /// fetching data, that it was fetched.
+    pub activity: String,
+    /// Why data from elsewhere was not fetched, if it was just tried.
+    pub data_problem: String,
 }
 
 /// Said after why the engine is waited for.
@@ -148,7 +153,20 @@ impl Status {
         } else if self.audio_dropouts > 1 {
             cautions.push(format!("{} audio dropouts", self.audio_dropouts));
         }
+        if !self.data_problem.is_empty() {
+            cautions.push(self.data_problem.clone());
+        }
         cautions.join("  ·  ")
+    }
+
+    /// What is being done beside receiving, for the end of the line;
+    /// empty when there is a fault to show instead.
+    pub fn activity(&self) -> &str {
+        if self.message().0 == Severity::Normal {
+            &self.activity
+        } else {
+            ""
+        }
     }
 }
 
@@ -169,6 +187,31 @@ mod tests {
             ..Status::default()
         };
         assert!(status.cautions().starts_with("listening only"));
+    }
+
+    #[test]
+    fn a_fetch_is_told_of_beside_what_is_received() {
+        let receiving = Status {
+            receiver: Some(ReceiverStatus {
+                label: "Simulator".into(),
+                center_hz: 7.1e6,
+                sample_rate: 768e3,
+                streaming: true,
+            }),
+            activity: "Fetching broadcast schedules…".into(),
+            data_problem: "space weather not fetched: no route".into(),
+            ..Status::default()
+        };
+        assert_eq!(receiving.activity(), "Fetching broadcast schedules…");
+        assert_eq!(receiving.cautions(), "space weather not fetched: no route");
+        // What is being done is no caution, and a fault is told alone.
+        assert!(!receiving.cautions().contains("Fetching"));
+        let broken = Status {
+            fault: "The engine is gone".into(),
+            ..receiving
+        };
+        assert_eq!(broken.activity(), "");
+        assert_eq!(broken.cautions(), "");
     }
 
     #[test]

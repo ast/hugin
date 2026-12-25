@@ -6,6 +6,7 @@ use crate::actions::{Act, ActionStatus, Actions};
 use crate::annotation_settings::AnnotationSettings;
 use crate::args::{Args, Codec};
 use crate::context_menu::{self, MenuContent};
+use crate::data_note::{self, DataNote};
 use crate::display_settings::DisplaySettings;
 use crate::format::volume_gain;
 use crate::keys::{self, Binding, Scope};
@@ -102,6 +103,8 @@ pub struct Window {
     /// failed; empty if it did not.
     schedules_problem: RefCell<String>,
     weather_problem: RefCell<String>,
+    /// How the last fetch went, while the status line still says so.
+    data_note: RefCell<Option<DataNote>>,
     /// The space weather and when it was fetched, if it has been.
     weather: Cell<Option<(SpaceWeather, UtcTime)>>,
     /// The place and the minute the conditions were last shown for.
@@ -195,6 +198,7 @@ impl Window {
             schedules_tried_at: Cell::new(0),
             schedules_problem: RefCell::new(String::new()),
             weather_problem: RefCell::new(String::new()),
+            data_note: RefCell::new(None),
             weather: Cell::new(SwpcCache::new(&hugin_bandplan::cache_dir()).load()),
             conditions_for: Cell::new((None, 0)),
             plan_shown_at: Cell::new(0),
@@ -356,7 +360,6 @@ impl Window {
             UiEvent::Connected(welcome) => {
                 self.session
                     .connected(*welcome, self.args.mode.as_deref(), self.args.tune);
-                self.top_bar.set_modes(&self.session.demods());
                 self.refresh();
                 // Asked for anew on every connection: a subscription
                 // ends with the connection it was made on.
@@ -531,9 +534,6 @@ impl Window {
         let channel = self.session.channel();
         let band = self.session.band();
 
-        if let Some(mode) = self.session.mode() {
-            self.top_bar.show_mode(&mode);
-        }
         // Without a channel the tuned display shows, dimmed, where one
         // would start: the receiver's centre.
         match &channel {
@@ -562,10 +562,14 @@ impl Window {
             .map(|preset| preset.label)
             .collect();
         let active = self.session.active_preset();
-        self.top_bar
-            .show_presets(&presets, active, channel.is_some());
-        self.panel
-            .show_state(&self.session.state(), channel.as_ref(), &presets, active);
+        self.panel.show_state(
+            &self.session.state(),
+            channel.as_ref(),
+            &self.session.demods(),
+            self.session.mode().as_deref(),
+            &presets,
+            active,
+        );
 
         let selected = self.session.selected();
         let markers: Vec<Marker> = self
@@ -748,6 +752,7 @@ impl Window {
         }
         self.fetching_weather.set(true);
         self.weather_tried_at.set(now);
+        self.show_status();
         let report = self.fetched.clone();
         std::thread::spawn(move || {
             let _ = report.send_blocking(FetchOutcome::Weather(cache.update()));
@@ -760,7 +765,10 @@ impl Window {
     pub(super) fn fetch_schedules(&self, anyway: bool) {
         if self.args.offline {
             if anyway {
-                eprintln!("hugin-gtk: started with --offline: nothing is fetched");
+                self.note_data(DataNote::failed(
+                    "started with --offline: nothing is fetched".to_string(),
+                    UtcTime::now().0,
+                ));
             }
             return;
         }
@@ -772,16 +780,50 @@ impl Window {
         }
         self.fetching.set(true);
         self.schedules_tried_at.set(now.0);
+        self.show_status();
         let report = self.fetched.clone();
         std::thread::spawn(move || {
             let _ = report.send_blocking(FetchOutcome::Schedules(cache.update()));
         });
     }
 
+    /// Has the status line say how a fetch went, for a while.
+    fn note_data(&self, note: DataNote) {
+        self.data_note.replace(Some(note));
+        self.show_status();
+    }
+
+    /// Stops saying how a fetch went when it has been said long enough.
+    fn forget_old_data_note(&self) {
+        let now = UtcTime::now().0;
+        let over = self
+            .data_note
+            .borrow()
+            .as_ref()
+            .is_some_and(|note| note.is_over(now));
+        if over {
+            self.data_note.replace(None);
+            self.show_status();
+        }
+    }
+
     fn on_fetched(&self, outcome: FetchOutcome) {
+        let now = UtcTime::now().0;
         match outcome {
             FetchOutcome::Schedules(outcome) => {
                 self.fetching.set(false);
+                self.note_data(match &outcome {
+                    Ok(fetched) => DataNote::done(
+                        format!(
+                            "Broadcast schedules up to date ({} transmissions)",
+                            fetched.stations
+                        ),
+                        now,
+                    ),
+                    Err(reason) => {
+                        DataNote::failed(format!("broadcast schedules not fetched: {reason}"), now)
+                    }
+                });
                 self.schedules_problem
                     .replace(outcome.as_ref().err().cloned().unwrap_or_default());
                 match outcome {
@@ -802,6 +844,12 @@ impl Window {
             }
             FetchOutcome::Weather(outcome) => {
                 self.fetching_weather.set(false);
+                self.note_data(match &outcome {
+                    Ok(_) => DataNote::done("Space weather up to date".to_string(), now),
+                    Err(reason) => {
+                        DataNote::failed(format!("space weather not fetched: {reason}"), now)
+                    }
+                });
                 self.weather_problem
                     .replace(outcome.as_ref().err().cloned().unwrap_or_default());
                 match outcome {
@@ -817,6 +865,15 @@ impl Window {
         let mut status = self.session.status();
         if let Some(hz) = self.tuned_hz() {
             status.band = self.plan.borrow().describe(hz).replace(" · ", ", ");
+        }
+        // A fetch under way is told of before how the last one went.
+        status.activity = data_note::fetching(self.fetching.get(), self.fetching_weather.get());
+        if let Some(note) = &*self.data_note.borrow() {
+            if note.problem {
+                status.data_problem = note.text.clone();
+            } else if status.activity.is_empty() {
+                status.activity = note.text.clone();
+            }
         }
         self.status_bar.show(&status);
         self.notice.show(status.notice().as_ref());
@@ -1018,11 +1075,6 @@ impl Window {
         self.perform(match action {
             TopBarAction::Tune(hz) => Act::Tune(hz),
             TopBarAction::Center(hz) => Act::Center(hz),
-            TopBarAction::Mode(demod) => Act::Mode(demod),
-            TopBarAction::Preset(index) => match self.session.presets().get(index) {
-                Some(preset) => Act::Preset(preset.label.clone()),
-                None => return,
-            },
             TopBarAction::Volume(position) => Act::Volume(position),
             TopBarAction::Mute(muted) => Act::Mute(muted),
             TopBarAction::PanelRevealed(revealed) => Act::Panel(revealed),
@@ -1078,6 +1130,7 @@ impl Window {
                 });
             }
             PanelAction::DeviceParam(id, value) => self.session.set_device_param(id, value),
+            PanelAction::Mode(id) => self.perform(Act::Mode(id)),
             PanelAction::Preset(index) => {
                 if let Some(preset) = self.session.presets().get(index) {
                     self.perform(Act::Preset(preset.label.clone()));
@@ -1173,6 +1226,7 @@ impl Window {
                         window.show_status();
                     }
                     window.keep_plan_current();
+                    window.forget_old_data_note();
                     glib::ControlFlow::Continue
                 }
             ),

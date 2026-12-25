@@ -1,25 +1,26 @@
-//! Settings of the channel being listened to: whatever its demodulator
-//! offers.
+//! Settings of the channel being listened to: its mode, the filter
+//! presets of that mode, then whatever its demodulator offers.
 
+use super::choice_row::ChoiceRow;
 use super::panel_action::{ActionHandler, PanelAction};
 use crate::param_group::ParamGroup;
 use gtk::glib;
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
-use hugin_proto::ChannelState;
-use std::cell::{Cell, RefCell};
+use hugin_proto::{ChannelState, DemodDesc};
+use std::cell::RefCell;
 use std::rc::Rc;
 
 mod imp {
     use super::*;
 
     pub struct ChannelSection {
+        /// A button for each demodulator of the engine.
+        pub(super) modes: Rc<ChoiceRow>,
+        /// Demodulator ids, in the order of the buttons.
+        pub(super) mode_ids: RefCell<Vec<String>>,
         /// A button for each filter preset of the mode.
-        pub(super) presets: gtk::Box,
-        pub(super) preset_buttons: RefCell<Vec<gtk::ToggleButton>>,
-        pub(super) preset_labels: RefCell<Vec<String>>,
-        /// Buttons are being set by the program, not by the user.
-        pub(super) syncing: Cell<bool>,
+        pub(super) presets: Rc<ChoiceRow>,
         pub(super) params: Rc<ParamGroup>,
         pub(super) on_action: RefCell<Option<ActionHandler>>,
     }
@@ -27,10 +28,9 @@ mod imp {
     impl Default for ChannelSection {
         fn default() -> Self {
             ChannelSection {
-                presets: gtk::Box::new(gtk::Orientation::Horizontal, 0),
-                preset_buttons: RefCell::new(Vec::new()),
-                preset_labels: RefCell::new(Vec::new()),
-                syncing: Cell::new(false),
+                modes: ChoiceRow::new("mode", "Demodulator"),
+                mode_ids: RefCell::new(Vec::new()),
+                presets: ChoiceRow::new("filter", "Filter preset"),
                 params: ParamGroup::new(),
                 on_action: RefCell::new(None),
             }
@@ -50,28 +50,48 @@ mod imp {
             let obj = self.obj();
             obj.set_orientation(gtk::Orientation::Vertical);
             obj.set_spacing(crate::theme::GAP);
-            self.presets.add_css_class("linked");
-            self.presets.set_homogeneous(true);
-            self.presets.set_visible(false);
-            obj.append(&self.presets);
+            obj.append(self.modes.widget());
+            obj.append(self.presets.widget());
             obj.append(self.params.widget());
 
+            self.modes.on_choose(glib::clone!(
+                #[weak]
+                obj,
+                move |index| {
+                    let imp = obj.imp();
+                    let id = imp.mode_ids.borrow().get(index).cloned();
+                    if let Some(id) = id {
+                        imp.emit(PanelAction::Mode(id));
+                    }
+                }
+            ));
+            self.presets.on_choose(glib::clone!(
+                #[weak]
+                obj,
+                move |index| obj.imp().emit(PanelAction::Preset(index))
+            ));
             // The group only reports what the user changes.
             self.params.on_change(glib::clone!(
                 #[weak]
                 obj,
-                move |id, value| {
-                    let handler = obj.imp().on_action.borrow().clone();
-                    if let Some(handler) = handler {
-                        handler(PanelAction::ChannelParam(id.to_string(), value));
-                    }
-                }
+                move |id, value| obj
+                    .imp()
+                    .emit(PanelAction::ChannelParam(id.to_string(), value))
             ));
         }
     }
 
     impl WidgetImpl for ChannelSection {}
     impl BoxImpl for ChannelSection {}
+
+    impl ChannelSection {
+        fn emit(&self, action: PanelAction) {
+            let handler = self.on_action.borrow().clone();
+            if let Some(handler) = handler {
+                handler(action);
+            }
+        }
+    }
 }
 
 glib::wrapper! {
@@ -89,6 +109,16 @@ impl ChannelSection {
         *self.imp().on_action.borrow_mut() = Some(handler);
     }
 
+    /// Shows the engine's demodulators and which of them, `mode`, is in
+    /// use: the channel's, or the one a channel would start with.
+    pub fn show_modes(&self, demods: &[DemodDesc], mode: Option<&str>) {
+        let imp = self.imp();
+        let names: Vec<String> = demods.iter().map(|demod| demod.name.clone()).collect();
+        *imp.mode_ids.borrow_mut() = demods.iter().map(|demod| demod.id.clone()).collect();
+        let active = mode.and_then(|mode| demods.iter().position(|demod| demod.id == mode));
+        imp.modes.show(&names, active);
+    }
+
     /// Shows the settings of `channel`, or that there is none, with the
     /// filter presets of its mode by their labels and which of them is in
     /// use, if any.
@@ -96,49 +126,8 @@ impl ChannelSection {
         let imp = self.imp();
         imp.params
             .update(channel.map_or(&[][..], |channel| &channel.params));
-
         let presets = if channel.is_some() { presets } else { &[] };
-        if *imp.preset_labels.borrow() != presets {
-            self.build_presets(presets);
-        }
-        imp.presets.set_visible(!presets.is_empty());
-        imp.syncing.set(true);
-        for (index, button) in imp.preset_buttons.borrow().iter().enumerate() {
-            button.set_active(active == Some(index));
-        }
-        imp.syncing.set(false);
-    }
-
-    fn build_presets(&self, labels: &[String]) {
-        let imp = self.imp();
-        while let Some(child) = imp.presets.first_child() {
-            imp.presets.remove(&child);
-        }
-        let mut buttons: Vec<gtk::ToggleButton> = Vec::new();
-        for (index, label) in labels.iter().enumerate() {
-            let button = gtk::ToggleButton::with_label(label);
-            button.set_tooltip_text(Some(&format!("Filter preset {label}")));
-            // One of a group: a click on the one in use leaves it in use.
-            button.set_group(buttons.first());
-            button.connect_toggled(glib::clone!(
-                #[weak(rename_to = section)]
-                self,
-                move |button| {
-                    let imp = section.imp();
-                    if imp.syncing.get() || !button.is_active() {
-                        return;
-                    }
-                    let handler = imp.on_action.borrow().clone();
-                    if let Some(handler) = handler {
-                        handler(PanelAction::Preset(index));
-                    }
-                }
-            ));
-            imp.presets.append(&button);
-            buttons.push(button);
-        }
-        *imp.preset_buttons.borrow_mut() = buttons;
-        *imp.preset_labels.borrow_mut() = labels.to_vec();
+        imp.presets.show(presets, active);
     }
 }
 

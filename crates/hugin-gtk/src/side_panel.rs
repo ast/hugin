@@ -3,6 +3,7 @@
 //! around it, the conditions, the receiver hardware, and the display.
 
 mod channel_section;
+mod choice_row;
 mod conditions_section;
 mod display_section;
 mod panel_action;
@@ -24,7 +25,7 @@ use gtk::prelude::*;
 use gtk::subclass::prelude::*;
 use hugin_bandplan::Station;
 use hugin_prop::Report;
-use hugin_proto::{ChannelState, EngineState};
+use hugin_proto::{ChannelState, DemodDesc, EngineState};
 use panel_action::ActionHandler;
 use plan_section::PlanSection;
 use receiver_section::ReceiverSection;
@@ -189,17 +190,21 @@ impl SidePanel {
         imp.syncing.set(false);
     }
 
-    /// Brings the controls in line with the engine. `presets` are the labels
-    /// of the filter presets of the channel's mode, and `active` the one in
+    /// Brings the controls in line with the engine. `demods` are the
+    /// engine's demodulators and `mode` the one in use; `presets` are the
+    /// labels of the filter presets of that mode, and `active` the one in
     /// use, if any.
     pub fn show_state(
         &self,
         state: &EngineState,
         channel: Option<&ChannelState>,
+        demods: &[DemodDesc],
+        mode: Option<&str>,
         presets: &[String],
         active: Option<usize>,
     ) {
         let imp = self.imp();
+        imp.channel.show_modes(demods, mode);
         imp.channel.show(channel, presets, active);
         imp.receiver.show(state.device.as_ref());
         imp.display.show_spectrum(&state.spectrum);
