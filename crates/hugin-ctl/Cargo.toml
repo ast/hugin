@@ -5,10 +5,11 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+nix = { workspace = true, features = ["signal"] }
 hugin-bandplan.workspace = true
 hugin-data.workspace = true
 hugin-prop.workspace = true
-hugin-client = { workspace = true, features = ["playback"] }
+hugin-client = { workspace = true, features = ["discovery", "playback"] }
 hugin-proto.workspace = true
 hugin-types.workspace = true
 anyhow.workspace = true

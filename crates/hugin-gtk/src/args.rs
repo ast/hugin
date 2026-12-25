@@ -1,7 +1,7 @@
 //! The command line.
 
 use clap::{Parser, ValueEnum};
-use hugin_proto::Endpoint;
+use hugin_client::EngineRef;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum Codec {
@@ -14,10 +14,11 @@ pub enum Codec {
 #[derive(Debug, Clone, Parser)]
 #[command(version, about = "Hugin SDR client")]
 pub struct Args {
-    /// Engine to connect to: unix:PATH or quic:HOST:PORT. Defaults to the
-    /// per-user Unix socket.
-    #[arg(long, short, value_name = "ENDPOINT")]
-    pub connect: Option<Endpoint>,
+    /// Engine to connect to: unix:PATH, quic:HOST:PORT, or the name an
+    /// engine announces itself under on the local network (as listed by
+    /// `hugin-ctl engines`). Defaults to the per-user Unix socket.
+    #[arg(long, short, value_name = "ENGINE")]
+    pub connect: Option<EngineRef>,
 
     /// Run as a second program beside the first, called NAME: scripts
     /// reach it as se.hugin.Gtk.NAME. Without this, starting again brings

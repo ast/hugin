@@ -26,6 +26,8 @@ pub enum ClientError {
         found: Fingerprint,
         known_engines: PathBuf,
     },
+    #[error(transparent)]
+    Discovery(#[from] crate::DiscoveryError),
     #[error("the engine rejected the connection: {0}")]
     Rejected(String),
     #[error("the engine did not answer the handshake in time")]
@@ -40,6 +42,9 @@ impl ClientError {
     /// did, or will not have this client. Anything else may pass.
     pub fn is_final(&self) -> bool {
         use hugin_net::NetError;
+        if let ClientError::Discovery(err) = self {
+            return err.is_final();
+        }
         matches!(
             self,
             ClientError::EngineKeyChanged { .. }

@@ -28,6 +28,9 @@ pub struct ActionStatus {
     pub decay: f64,
     /// The waterfall's palette by the name the `palette` action takes.
     pub palette: String,
+    /// The engine connected to or waited for, as the `engine` action
+    /// takes it.
+    pub engine: String,
     pub peak_hold: bool,
     /// The FFT window by the name the `window` action takes.
     pub window: String,
@@ -131,6 +134,7 @@ impl Actions {
         set("preset", status.preset.to_variant());
         set("decay", status.decay.to_variant());
         set("palette", status.palette.to_variant());
+        set("engine", status.engine.to_variant());
         set("peak-hold", status.peak_hold.to_variant());
         set("window", status.window.to_variant());
         set("panel", status.panel.to_variant());

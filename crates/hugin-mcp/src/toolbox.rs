@@ -3,8 +3,8 @@
 
 use crate::context::Context;
 use crate::tools::{
-    benchmark, channel, device, engines, measure_audio, measure_spectrum, ping, spectrum_config,
-    state, stats, watch,
+    benchmark, channel, device, engines, link, measure_audio, measure_spectrum, ping,
+    spectrum_config, state, stats, watch,
 };
 use schemars::JsonSchema;
 use serde::de::DeserializeOwned;
@@ -55,6 +55,11 @@ const TOOLS: &[Tool] = &[
         name: "measure_audio",
         description: measure_audio::DESCRIPTION,
         schema: schema::<measure_audio::Args>,
+    },
+    Tool {
+        name: "link",
+        description: link::DESCRIPTION,
+        schema: schema::<link::Args>,
     },
     Tool {
         name: "ping",
@@ -125,6 +130,7 @@ impl Toolbox {
             "channel" => channel::run(context, parse(args)?).await,
             "measure_spectrum" => measure_spectrum::run(context, parse(args)?).await,
             "measure_audio" => measure_audio::run(context, parse(args)?).await,
+            "link" => link::run(context, parse(args)?).await,
             "ping" => ping::run(context, parse(args)?).await,
             "stats" => stats::run(context, parse(args)?).await,
             "watch" => watch::run(context, parse(args)?).await,

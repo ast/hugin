@@ -10,7 +10,8 @@ use bandplan::BandplanAction;
 use clap::{Parser, Subcommand};
 use data::DataAction;
 use hugin_client::{
-    AudioDecoder, AudioOutput, AudioTimeline, Client, JitterMeter, ServerEvent, write_wav,
+    AudioDecoder, AudioOutput, AudioTimeline, Client, EngineRef, JitterMeter, ServerEvent,
+    write_wav,
 };
 use hugin_proto::WindowKind;
 use hugin_proto::{
@@ -24,10 +25,11 @@ use std::time::{Duration, Instant};
 #[derive(Debug, Parser)]
 #[command(version, about = "Command-line client for the Hugin engine")]
 struct Args {
-    /// Engine to connect to: unix:PATH or quic:HOST:PORT. Defaults to the
-    /// per-user Unix socket.
-    #[arg(long, short, value_name = "ENDPOINT", global = true)]
-    connect: Option<Endpoint>,
+    /// Engine to connect to: unix:PATH, quic:HOST:PORT, or the name an
+    /// engine announces itself under on the local network (see `engines`).
+    /// Defaults to the per-user Unix socket.
+    #[arg(long, short, value_name = "ENGINE", global = true)]
+    connect: Option<EngineRef>,
 
     #[command(subcommand)]
     action: Action,
@@ -162,6 +164,14 @@ enum Action {
         #[command(subcommand)]
         action: DataAction,
     },
+    /// List the engines that announce themselves on the local network:
+    /// name, address, protocol version and the fingerprint of the key
+    /// each says it has.
+    Engines {
+        /// How long to listen for answers.
+        #[arg(long, default_value_t = 2.0)]
+        seconds: f64,
+    },
 }
 
 #[derive(Debug, Clone, Copy, clap::ValueEnum)]
@@ -281,11 +291,22 @@ fn print_channel(channel: &ChannelState) {
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
+    // Written to a pipe whose reader has what it wanted (`| head`,
+    // `| grep -q`), the program ends quietly, as others do.
+    // SAFETY: the default disposition replaces Rust's "ignore"; no
+    // handler of ours is installed or removed.
+    unsafe {
+        let _ = nix::sys::signal::signal(
+            nix::sys::signal::Signal::SIGPIPE,
+            nix::sys::signal::SigHandler::SigDfl,
+        );
+    }
     let args = Args::parse();
     // The one thing that is not about an engine.
     match args.action {
         Action::Bandplan { region, action } => return bandplan::run(region, action),
         Action::Data { action } => return data::run(action),
+        Action::Engines { seconds } => return engines(seconds).await,
         // With a place given there is nothing to ask an engine.
         Action::Conditions {
             location: Some(place),
@@ -296,11 +317,23 @@ async fn main() -> Result<()> {
         }
         _ => {}
     }
-    let endpoint = args.connect.unwrap_or_else(Endpoint::default_unix);
-    let (mut client, welcome) = Client::connect(&endpoint, "hugin-ctl").await?;
+    let engine = args
+        .connect
+        .unwrap_or_else(|| EngineRef::At(Endpoint::default_unix()));
+    let (mut client, welcome) =
+        Client::connect_to(&engine, "hugin-ctl", Duration::from_secs(3)).await?;
+    if client.met_now()
+        && let Some(key) = client.engine_key()
+    {
+        // Said once, as ssh says it of a host it has not met.
+        eprintln!(
+            "hugin-ctl: met the engine at {engine} for the first time; its key is {} and is now remembered",
+            key.fingerprint()
+        );
+    }
 
     match args.action {
-        Action::Bandplan { .. } | Action::Data { .. } => {
+        Action::Bandplan { .. } | Action::Data { .. } | Action::Engines { .. } => {
             unreachable!("carried out before connecting")
         }
         Action::Hello => println!("{welcome:#?}"),
@@ -771,6 +804,34 @@ async fn next_msg(client: &mut Client) -> Result<ServerMsg> {
             ServerEvent::Media(..) => continue,
         }
     }
+}
+
+/// Prints the engines that answer on the local network within `seconds`.
+async fn engines(seconds: f64) -> Result<()> {
+    let wait = Duration::from_secs_f64(seconds.clamp(0.1, 60.0));
+    let mut found = tokio::task::spawn_blocking(move || hugin_client::discover(wait)).await??;
+    found.sort_by(|a, b| a.name.cmp(&b.name));
+    if found.is_empty() {
+        println!("no engine announces itself on this network (hugind --announce does)");
+        return Ok(());
+    }
+    for engine in found {
+        let proto = match engine.proto {
+            Some(proto) if proto == hugin_proto::PROTO_VERSION => format!("protocol {proto}"),
+            Some(proto) => format!(
+                "protocol {proto}, not this program's {}",
+                hugin_proto::PROTO_VERSION
+            ),
+            None => "protocol not told".to_string(),
+        };
+        println!(
+            "{}  {}  {proto}  {}",
+            engine.name,
+            engine.endpoint,
+            engine.fingerprint.as_deref().unwrap_or("no key told")
+        );
+    }
+    Ok(())
 }
 
 #[cfg(test)]

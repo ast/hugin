@@ -24,6 +24,22 @@ impl Client {
         Self::connect_with(endpoint, name, &NetConfig::for_user()).await
     }
 
+    /// Connects to an engine given by address or by name; one given by
+    /// name is looked for on the local network for up to `within`.
+    pub async fn connect_to(
+        engine: &crate::EngineRef,
+        name: &str,
+        within: std::time::Duration,
+    ) -> Result<(Client, Welcome), ClientError> {
+        let endpoint = match engine {
+            crate::EngineRef::At(endpoint) => endpoint.clone(),
+            crate::EngineRef::Named(engine) => {
+                crate::reconnect::lookup(engine.clone(), within).await?
+            }
+        };
+        Self::connect(&endpoint, name).await
+    }
+
     /// As `connect`, with the key and the list of known engines in the
     /// places `config` says.
     ///

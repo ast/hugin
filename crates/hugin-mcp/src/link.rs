@@ -6,15 +6,17 @@
 //! waits for something else.
 
 mod event;
+mod link_report;
 mod media;
 mod request;
 mod subscription;
 
 pub use event::Event;
+pub use link_report::LinkReport;
 pub use media::Media;
 pub use subscription::Subscription;
 
-use hugin_client::{Client, ServerEvent};
+use hugin_client::{Client, NetConfig, ServerEvent};
 use hugin_proto::{
     ClientMsg, Command, Endpoint, EngineState, EngineStats, ServerMsg, StreamSpec, SubInfo, Welcome,
 };
@@ -56,9 +58,10 @@ struct Subscribing {
 }
 
 impl Link {
-    /// Connects to the engine at `endpoint` under the name `hugin-mcp`.
-    pub async fn connect(endpoint: &Endpoint) -> Result<Link, String> {
-        let (client, welcome) = Client::connect(endpoint, "hugin-mcp")
+    /// Connects to the engine at `endpoint` under the name `hugin-mcp`,
+    /// with the key and the memory of engines that `net` names.
+    pub async fn connect(endpoint: &Endpoint, net: &NetConfig) -> Result<Link, String> {
+        let (client, welcome) = Client::connect_with(endpoint, "hugin-mcp", net)
             .await
             .map_err(|err| err.to_string())?;
         let (requests, inbox) = mpsc::unbounded_channel();
@@ -113,6 +116,11 @@ impl Link {
         // The verdict can overtake the changes it caused; a ping cannot.
         self.ping().await?;
         result
+    }
+
+    /// How the connection is doing, as its transport measures it.
+    pub async fn link_report(&self) -> Result<LinkReport, String> {
+        self.ask(|reply| Request::Link { reply }).await
     }
 
     /// The time for a message to reach the engine's connection task and its
@@ -206,6 +214,16 @@ impl Actor {
                 let value = self.id() as u64;
                 self.pings.insert(value, reply);
                 ClientMsg::Ping(value)
+            }
+            Request::Link { reply } => {
+                let _ = reply.send(LinkReport {
+                    stats: self.client.link_stats(),
+                    engine_key: self
+                        .client
+                        .engine_key()
+                        .map(|key| key.fingerprint().to_string()),
+                });
+                return Ok(());
             }
             Request::State { reply } => {
                 let _ = reply.send((self.state.clone(), self.revision));

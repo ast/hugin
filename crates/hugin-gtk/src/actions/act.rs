@@ -51,6 +51,9 @@ pub enum Act {
     Decay(f64),
     /// The colours of the waterfall: classic, even, grey or amber.
     Palette(String),
+    /// Leave the engine and connect to another: `local`, an address
+    /// (quic:HOST:PORT, unix:PATH) or the name one announces itself under.
+    Engine(String),
     /// Keep the strongest level each frequency has had as a second curve.
     PeakHold(bool),
     /// Forget the strongest levels kept.
@@ -295,6 +298,12 @@ pub const ACTIONS: &[ActionSpec] = &[
         "Trace decay in dB per second; 0 for none",
     ),
     spec(
+        "engine",
+        Param::Text,
+        State::Choice,
+        "Connect to another engine: local, quic:HOST:PORT, unix:PATH or an announced name",
+    ),
+    spec(
         "palette",
         Param::Text,
         State::Choice,
@@ -484,6 +493,7 @@ impl Act {
             "range-step" => int().map(Act::RangeStep),
             "decay" => float().map(Act::Decay),
             "palette" => text().map(Act::Palette),
+            "engine" => text().map(Act::Engine),
             "peak-hold" => on().map(Act::PeakHold),
             "peak-clear" => plain(Act::PeakClear),
             "panel" => on().map(Act::Panel),

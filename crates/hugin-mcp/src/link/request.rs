@@ -1,4 +1,5 @@
 use super::event::Event;
+use super::link_report::LinkReport;
 use super::media::Media;
 use hugin_proto::{Command, EngineState, EngineStats, StreamSpec, SubInfo};
 use tokio::sync::{mpsc, oneshot};
@@ -14,6 +15,10 @@ pub(super) enum Request {
     },
     Ping {
         reply: oneshot::Sender<()>,
+    },
+    /// How the connection is doing, and whose it is.
+    Link {
+        reply: oneshot::Sender<LinkReport>,
     },
     /// The mirror of the engine's state and its revision.
     State {

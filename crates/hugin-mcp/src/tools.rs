@@ -6,6 +6,7 @@ pub mod benchmark;
 pub mod channel;
 pub mod device;
 pub mod engines;
+pub mod link;
 pub mod measure_audio;
 pub mod measure_spectrum;
 pub mod ping;

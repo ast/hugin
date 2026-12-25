@@ -3,7 +3,6 @@
 
 use clap::Parser;
 use hugin_mcp::context::Context;
-use hugin_mcp::discovery::Discovery;
 use hugin_mcp::registry::Registry;
 use hugin_mcp::rpc;
 use hugin_mcp::toolbox::Toolbox;
@@ -47,7 +46,7 @@ async fn main() -> std::io::Result<()> {
     let _discovery = if args.no_discovery {
         None
     } else {
-        Discovery::start(Arc::clone(&registry))
+        hugin_mcp::discovery::start(Arc::clone(&registry))
             .inspect_err(|reason| eprintln!("hugin-mcp: no mDNS discovery: {reason}"))
             .ok()
     };

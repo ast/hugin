@@ -444,3 +444,40 @@ async fn a_benchmark_cut_short_by_the_server_closing_puts_things_back() {
     assert_eq!(state["device"]["streaming"], true);
     assert_eq!(state["channels"], json!([]));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_link_to_an_engine_is_measured_where_there_is_one() {
+    // On this machine there is no link to speak of, and that is said.
+    let bench = bench();
+    let local = bench.call("link", json!({})).await;
+    assert_eq!(local["engine"], "bench");
+    assert_eq!(local["transport"], "unix");
+    assert_eq!(local["link"], Value::Null);
+    assert_eq!(local["connections"], 1);
+
+    // Over QUIC it has a round-trip time and counts its packets.
+    let engine = Engine::start(vec![Box::new(SimDriver)], hugin_plugins::registry());
+    let identity = hugin_net::Identity::generate();
+    let listener =
+        hugin_net::QuicListener::bind("127.0.0.1:0".parse().unwrap(), &identity).unwrap();
+    let endpoint = Endpoint::Quic(listener.local_addr().to_string());
+    tokio::spawn(hugin_engine::serve_quic(listener, engine.handle()));
+    let nowhere = Endpoint::Unix(bench.dir.path().join("no-such.sock"));
+    let mut registry = Registry::with_local(vec![("far".into(), endpoint)], nowhere);
+    // A key and a memory of the test's own, not the user's.
+    registry.set_net(hugin_client::NetConfig {
+        identity: bench.dir.path().join("identity.key"),
+        known_engines: bench.dir.path().join("known_engines"),
+    });
+    let toolbox = Toolbox::new(Context::new(std::sync::Arc::new(registry)));
+    toolbox.call("ping", json!({ "count": 20 })).await.unwrap();
+    let far = toolbox.call("link", json!({})).await.unwrap();
+    assert_eq!(far["transport"], "quic");
+    assert_eq!(
+        far["engine_key"],
+        identity.public_key().fingerprint().to_string()
+    );
+    assert!(far["link"]["rtt_ms"].as_f64().unwrap() < 100.0, "{far}");
+    assert!(far["link"]["sent_packets"].as_u64().unwrap() >= 20, "{far}");
+    assert_eq!(far["link"]["lost_packets"], 0);
+}

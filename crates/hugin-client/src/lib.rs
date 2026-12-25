@@ -11,6 +11,11 @@ mod audio_timeline;
 mod backoff;
 mod client;
 mod client_error;
+#[cfg(feature = "discovery")]
+mod discovery;
+mod discovery_error;
+mod engine_ref;
+mod found_engine;
 mod jitter_buffer;
 mod jitter_meter;
 mod net_config;
@@ -30,7 +35,15 @@ pub use audio_sink::AudioSink;
 pub use audio_timeline::AudioTimeline;
 pub use backoff::Backoff;
 pub use client::Client;
+// What a client's users meet of the network crate, so that they need
+// not depend on it themselves.
 pub use client_error::ClientError;
+#[cfg(feature = "discovery")]
+pub use discovery::{Discovery, DiscoveryEvent, discover, resolve};
+pub use discovery_error::DiscoveryError;
+pub use engine_ref::EngineRef;
+pub use found_engine::{FoundEngine, pick};
+pub use hugin_net::{Fingerprint, KnownEngines, LinkStats, PublicKey};
 pub use jitter_buffer::JitterBuffer;
 pub use jitter_meter::JitterMeter;
 pub use net_config::NetConfig;

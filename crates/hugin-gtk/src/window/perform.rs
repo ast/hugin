@@ -100,6 +100,10 @@ impl Window {
                 display.decay_db_per_s = db_per_s as f32;
                 self.set_display(display.normalized());
             }
+            Act::Engine(text) => match text.parse::<hugin_client::EngineRef>() {
+                Ok(engine) => self.switch_engine(engine),
+                Err(reason) => eprintln!("hugin-gtk: {reason}"),
+            },
             Act::Palette(name) => match Palette::parse(&name) {
                 Some(palette) => {
                     let mut display = self.view.display();

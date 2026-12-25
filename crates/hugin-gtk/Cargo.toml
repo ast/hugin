@@ -8,7 +8,8 @@ publish.workspace = true
 hugin-bandplan.workspace = true
 hugin-data.workspace = true
 hugin-prop.workspace = true
-hugin-client = { workspace = true, features = ["playback"] }
+hugin-client = { workspace = true, features = ["discovery", "playback"] }
+hugin-net.workspace = true
 hugin-proto.workspace = true
 hugin-types.workspace = true
 anyhow.workspace = true

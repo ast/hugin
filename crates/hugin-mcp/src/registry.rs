@@ -2,6 +2,7 @@
 
 use crate::link::Link;
 use crate::source::Source;
+use hugin_client::NetConfig;
 use hugin_proto::Endpoint;
 use std::collections::BTreeMap;
 use std::sync::Mutex;
@@ -13,6 +14,8 @@ struct Entry {
     endpoint: Endpoint,
     source: Source,
     link: Option<Link>,
+    /// Times the engine has been connected to.
+    connections: u32,
 }
 
 /// An engine as listed.
@@ -25,6 +28,9 @@ pub struct Known {
 
 pub struct Registry {
     engines: Mutex<BTreeMap<String, Entry>>,
+    /// The key shown to engines on other machines, and the memory of
+    /// theirs.
+    net: NetConfig,
 }
 
 impl Registry {
@@ -43,6 +49,7 @@ impl Registry {
                 endpoint: local,
                 source: Source::Local,
                 link: None,
+                connections: 0,
             },
         );
         for (name, endpoint) in configured {
@@ -52,12 +59,29 @@ impl Registry {
                     endpoint,
                     source: Source::Configured,
                     link: None,
+                    connections: 0,
                 },
             );
         }
         Registry {
             engines: Mutex::new(engines),
+            net: NetConfig::for_user(),
         }
+    }
+
+    /// Has engines on other machines met with another key and memory
+    /// than the user's own.
+    pub fn set_net(&mut self, net: NetConfig) {
+        self.net = net;
+    }
+
+    /// How many times the engine called `name` has been connected to.
+    pub fn connections(&self, name: &str) -> u32 {
+        self.engines
+            .lock()
+            .unwrap()
+            .get(name)
+            .map_or(0, |entry| entry.connections)
     }
 
     /// Adds or updates an engine found on the network. One named on the
@@ -79,6 +103,7 @@ impl Registry {
                         endpoint,
                         source: Source::Discovered,
                         link: None,
+                        connections: 0,
                     },
                 );
             }
@@ -156,6 +181,7 @@ impl Registry {
                         endpoint: endpoint.clone(),
                         source: Source::Named,
                         link: None,
+                        connections: 0,
                     });
                 Ok(Known {
                     name: wanted.to_string(),
@@ -180,11 +206,12 @@ impl Registry {
         if let Some(link) = existing {
             return Ok((known.name, link));
         }
-        let link = Link::connect(&known.endpoint)
+        let link = Link::connect(&known.endpoint, &self.net)
             .await
             .map_err(|err| format!("engine '{}': {err}", known.name))?;
         if let Some(entry) = self.engines.lock().unwrap().get_mut(&known.name) {
             entry.link = Some(link.clone());
+            entry.connections += 1;
         }
         Ok((known.name, link))
     }

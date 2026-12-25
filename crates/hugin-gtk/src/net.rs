@@ -2,10 +2,11 @@
 //! loop never waits for the network.
 
 use hugin_client::{
-    AudioDecoder, AudioSink, AudioTimeline, JitterMeter, NetConfig, Reconnect, ServerEvent,
+    AudioDecoder, AudioSink, AudioTimeline, EngineRef, JitterMeter, NetConfig, Reconnect,
+    ServerEvent,
 };
 use hugin_proto::{
-    AudioCodec, ClientMsg, Endpoint, MediaHeader, MediaKind, ServerMsg, SpectrumFrame, Welcome,
+    AudioCodec, ClientMsg, MediaHeader, MediaKind, ServerMsg, SpectrumFrame, Welcome,
 };
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
@@ -56,17 +57,27 @@ pub struct Playback {
     pub codec: AudioCodec,
 }
 
-/// Connects to the engine. Returns a sender for messages to the engine and
-/// a receiver for what comes back. Audio goes straight from the network
+/// What the interface asks of the network thread.
+#[derive(Debug)]
+pub enum NetRequest {
+    /// Leave the engine and connect to this one.
+    Engine(EngineRef),
+}
+
+/// Connects to the engine, and to it again whenever it is lost. Returns a
+/// sender for messages to the engine, one for requests to the network
+/// thread itself, and a receiver for what comes back. Audio goes straight from the network
 /// thread to `playback`, without a detour through the interface.
 pub fn spawn(
-    endpoint: Endpoint,
+    engine: EngineRef,
     playback: Option<Playback>,
 ) -> (
     mpsc::UnboundedSender<ClientMsg>,
+    mpsc::UnboundedSender<NetRequest>,
     async_channel::Receiver<UiEvent>,
 ) {
     let (to_engine, mut outgoing) = mpsc::unbounded_channel::<ClientMsg>();
+    let (to_net, mut requests) = mpsc::unbounded_channel::<NetRequest>();
     let (to_ui, ui_events) = async_channel::unbounded();
 
     std::thread::Builder::new()
@@ -92,7 +103,7 @@ pub fn spawn(
                 let mut level: Option<f32> = None;
                 let mut level_packets = 0;
 
-                let mut reconnect = Reconnect::new(endpoint, "hugin-gtk", NetConfig::for_user());
+                let mut reconnect = Reconnect::new(engine, "hugin-gtk", NetConfig::for_user());
                 let mut met = false;
                 loop {
                     // What the interface asked of an engine that is not
@@ -108,15 +119,43 @@ pub fn spawn(
                         tokio::pin!(connecting);
                         loop {
                             tokio::select! {
-                                attempt = &mut connecting => break attempt,
+                                attempt = &mut connecting => break Ok(attempt),
                                 msg = outgoing.recv() => if msg.is_none() {
                                     return Ok(());
+                                },
+                                request = requests.recv() => match request {
+                                    Some(NetRequest::Engine(engine)) => break Err(engine),
+                                    None => return Ok(()),
                                 },
                             }
                         }
                     };
+                    let attempt = match attempt {
+                        Ok(attempt) => attempt,
+                        // Another engine was asked for meanwhile.
+                        Err(engine) => {
+                            reconnect.set_engine(engine);
+                            met = false;
+                            continue;
+                        }
+                    };
                     // An error here is one that trying again does not mend.
-                    let (mut client, welcome) = attempt.map_err(|err| err.to_string())?;
+                    // It is said, and the thread waits to be told of
+                    // another engine.
+                    let (mut client, welcome) = match attempt {
+                        Ok(connected) => connected,
+                        Err(err) => {
+                            let _ = to_ui.try_send(UiEvent::Disconnected(err.to_string()));
+                            match requests.recv().await {
+                                Some(NetRequest::Engine(engine)) => {
+                                    reconnect.set_engine(engine);
+                                    met = false;
+                                    continue;
+                                }
+                                None => return Ok(()),
+                            }
+                        }
+                    };
                     met = true;
                     if let Some((decoder, _)) = audio.as_mut() {
                         decoder.reset();
@@ -126,15 +165,20 @@ pub fn spawn(
                     let _ = to_ui.try_send(UiEvent::Connected(Box::new(welcome)));
                     let since = Instant::now();
 
-                    // `Ok` when the interface is gone, else why the
-                    // engine was lost.
-                    let ended: Result<(), String> = async {
+                    // `Ok(None)` when the interface is gone, `Ok(Some)`
+                    // when another engine is asked for, else why this
+                    // one was lost.
+                    let ended: Result<Option<EngineRef>, String> = async {
                         loop {
                             tokio::select! {
+                                request = requests.recv() => match request {
+                                    Some(NetRequest::Engine(engine)) => return Ok(Some(engine)),
+                                    None => return Ok(None),
+                                },
                                 msg = outgoing.recv() => match msg {
                                     Some(msg) => client.send(&msg).await.map_err(|err| err.to_string())?,
                                     // The interface is gone.
-                                    None => return Ok(()),
+                                    None => return Ok(None),
                                 },
                                 event = client.recv() => match event.map_err(|err| err.to_string())? {
                                     None => return Err("it closed the connection".to_string()),
@@ -150,7 +194,7 @@ pub fn spawn(
                                         // never waited for: an error means the
                                         // interface is gone.
                                         if to_ui.try_send(UiEvent::Msg(msg)).is_err() {
-                                            return Ok(());
+                                            return Ok(None);
                                         }
                                     }
                                     Some(ServerEvent::Media(header, payload)) => match header.kind {
@@ -201,7 +245,15 @@ pub fn spawn(
                         }
                     }
                     .await;
-                    let Err(reason) = ended else { return Ok(()) };
+                    let reason = match ended {
+                        Ok(None) => return Ok(()),
+                        Ok(Some(engine)) => {
+                            reconnect.set_engine(engine);
+                            met = false;
+                            continue;
+                        }
+                        Err(reason) => reason,
+                    };
                     let _ = to_ui.try_send(UiEvent::Waiting { lost: true, reason });
                     if since.elapsed() < HELD {
                         tokio::time::sleep(reconnect.next_delay()).await;
@@ -214,5 +266,5 @@ pub fn spawn(
         })
         .expect("could not start the network thread");
 
-    (to_engine, ui_events)
+    (to_engine, to_net, ui_events)
 }

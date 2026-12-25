@@ -10,7 +10,7 @@ use crate::display_settings::DisplaySettings;
 use crate::format::volume_gain;
 use crate::keys::{self, Binding, Scope};
 use crate::main_menu;
-use crate::net::{self, Playback, SPECTRUM_SUB, UiEvent};
+use crate::net::{self, NetRequest, Playback, SPECTRUM_SUB, UiEvent};
 use crate::notice::{Notice, NoticeText};
 use crate::session::Session;
 use crate::settings::Settings;
@@ -21,8 +21,9 @@ use crate::top_bar::{TopBar, TopBarAction};
 use gtk::prelude::*;
 use gtk::{gdk, glib};
 use hugin_bandplan::{Plan, UtcTime};
-use hugin_client::AudioOutput;
+use hugin_client::{AudioOutput, EngineRef, FoundEngine};
 use hugin_data::{EibiCache, Fetched, SwpcCache};
+use hugin_net::KnownEngines;
 use hugin_prop::{Report, SpaceWeather};
 use hugin_proto::{AudioCodec, ChannelStatus, Endpoint, WindowKind};
 use hugin_types::Location;
@@ -30,6 +31,7 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
+use tokio::sync::mpsc;
 
 const OPUS_BITRATE: u32 = 32_000;
 
@@ -103,6 +105,10 @@ pub struct Window {
     rows_seen: Cell<u32>,
     /// Changed settings are waiting to be written.
     save_pending: Cell<bool>,
+    /// Requests to the network thread itself.
+    to_net: mpsc::UnboundedSender<NetRequest>,
+    /// The engine connected to or waited for, as the user gave it.
+    engine: RefCell<String>,
     /// Keeps the sound card open.
     _audio: Option<AudioOutput>,
 }
@@ -110,7 +116,10 @@ pub struct Window {
 impl Window {
     /// Builds the window, connects to the engine and shows the window.
     pub fn open(app: &gtk::Application, args: Args) -> Rc<Window> {
-        let endpoint = args.connect.clone().unwrap_or_else(Endpoint::default_unix);
+        let engine = args
+            .connect
+            .clone()
+            .unwrap_or_else(|| EngineRef::At(Endpoint::default_unix()));
 
         // Sound card, unless told otherwise. Without one the display still
         // works.
@@ -119,7 +128,9 @@ impl Window {
             Some(Codec::Opus) => AudioCodec::Opus {
                 bitrate: OPUS_BITRATE,
             },
-            None if matches!(endpoint, Endpoint::Quic(_)) => AudioCodec::Opus {
+            // Over a network, where packets are lost and bandwidth is
+            // not free. Kept when another engine is chosen later.
+            None if !matches!(engine, EngineRef::At(Endpoint::Unix(_))) => AudioCodec::Opus {
                 bitrate: OPUS_BITRATE,
             },
             None => AudioCodec::Pcm16,
@@ -136,7 +147,8 @@ impl Window {
             sink.set_volume(volume_gain(args.volume));
         }
         let playback = sink.clone().map(|sink| Playback { sink, codec });
-        let (to_engine, ui_events) = net::spawn(endpoint, playback);
+        let engine_text = engine.to_string();
+        let (to_engine, to_net, ui_events) = net::spawn(engine, playback);
 
         let settings_path = Settings::path();
         let settings = Settings::load(&settings_path);
@@ -176,6 +188,8 @@ impl Window {
             plan_shown_at: Cell::new(0),
             rows_seen: Cell::new(0),
             save_pending: Cell::new(false),
+            to_net,
+            engine: RefCell::new(engine_text),
             _audio: audio,
             args,
         });
@@ -243,7 +257,9 @@ impl Window {
             title: "Connecting to the engine…".to_string(),
             detail: String::new(),
         }));
-        window.top_bar.set_menu(&main_menu::build());
+        let (menu, engines_menu) = main_menu::build();
+        window.top_bar.set_menu(&menu);
+        window.list_engines(engines_menu);
         body.set_end_child(Some(&display));
         body.set_resize_start_child(false);
         body.set_shrink_start_child(false);
@@ -365,6 +381,67 @@ impl Window {
                 self.refresh();
             }
         }
+    }
+
+    /// Fills the menu of engines: those met before, by their addresses,
+    /// and, a moment later, those that announce themselves on the local
+    /// network, by their names. Nothing is looked for when the program
+    /// was started with --offline.
+    fn list_engines(self: &Rc<Self>, menu: gtk::gio::Menu) {
+        let known = KnownEngines::load(&KnownEngines::default_path())
+            .map(|known| known.hosts())
+            .unwrap_or_default();
+        let listed = move |found: &[FoundEngine]| -> Vec<(String, String)> {
+            let mut engines: Vec<(String, String)> = found
+                .iter()
+                .map(|engine| (engine.name.clone(), engine.name.clone()))
+                .collect();
+            engines.sort();
+            for addr in &known {
+                let endpoint = format!("quic:{addr}");
+                // One that is found is listed by its name alone.
+                if !found
+                    .iter()
+                    .any(|engine| engine.endpoint.to_string() == endpoint)
+                {
+                    engines.push((addr.clone(), endpoint));
+                }
+            }
+            engines
+        };
+        main_menu::set_engines(&menu, &listed(&[]));
+        if self.args.offline {
+            return;
+        }
+        let (found_tx, found_rx) = async_channel::bounded(1);
+        let search = std::thread::Builder::new()
+            .name("hugin-find".into())
+            .spawn(move || {
+                if let Ok(found) = hugin_client::discover(Duration::from_secs(3)) {
+                    let _ = found_tx.send_blocking(found);
+                }
+            });
+        if search.is_err() {
+            return;
+        }
+        glib::spawn_future_local(async move {
+            if let Ok(found) = found_rx.recv().await {
+                main_menu::set_engines(&menu, &listed(&found));
+            }
+        });
+    }
+
+    /// Leaves the engine for another: what is known of the old one is
+    /// put away, and the display says which one is waited for.
+    pub(crate) fn switch_engine(&self, engine: EngineRef) {
+        *self.engine.borrow_mut() = engine.to_string();
+        self.top_bar.show_level(None);
+        // What stopped the last connection does not stop this one.
+        self.session.set_fault(String::new());
+        self.session.waiting(format!("Connecting to {engine}"));
+        let _ = self.to_net.send(NetRequest::Engine(engine));
+        self.refresh();
+        self.sync_actions();
     }
 
     /// Shows the session's state in every widget.
@@ -727,6 +804,7 @@ impl Window {
                 .unwrap_or_default(),
             decay: self.view.display().decay_db_per_s as f64,
             palette: self.view.display().palette.name().to_string(),
+            engine: self.engine.borrow().clone(),
             peak_hold: self.view.display().peak_hold,
             window: window.to_string(),
             panel: self.settings.get().panel_revealed,

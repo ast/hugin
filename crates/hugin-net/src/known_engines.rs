@@ -66,6 +66,17 @@ impl KnownEngines {
         Some(*key)
     }
 
+    /// The addresses of the engines met, each once, in the order met.
+    pub fn hosts(&self) -> Vec<String> {
+        let mut hosts: Vec<String> = Vec::new();
+        for (host, _) in &self.entries {
+            if !hosts.contains(host) {
+                hosts.push(host.clone());
+            }
+        }
+        hosts
+    }
+
     pub fn check(&self, host: &str, key: &PublicKey) -> Known {
         match self.pinned(host).as_ref() {
             None => Known::New,
@@ -123,6 +134,7 @@ mod tests {
         );
         // Another address is another entry, whatever the key.
         assert_eq!(reloaded.check("10.0.0.1:7373", &key), Known::New);
+        assert_eq!(reloaded.hosts(), ["shack.local:7373"]);
     }
 
     #[test]

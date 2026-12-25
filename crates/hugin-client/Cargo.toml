@@ -7,6 +7,8 @@ publish.workspace = true
 [features]
 # Audio output through the sound card, and Opus decoding.
 playback = ["dep:cpal", "dep:opus"]
+# Finding engines that announce themselves on the local network.
+discovery = ["dep:mdns-sd"]
 
 [dependencies]
 hugin-proto.workspace = true
@@ -19,6 +21,7 @@ thiserror.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 cpal = { workspace = true, optional = true }
+mdns-sd = { workspace = true, optional = true }
 opus = { workspace = true, optional = true }
 
 [dev-dependencies]

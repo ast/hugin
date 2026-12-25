@@ -1,7 +1,8 @@
 #!/bin/sh
 # Checks that hugin-gtk outlives its engine: an engine on a QUIC port of
 # this machine is started, killed and started again while the client runs
-# in a headless sway, and the client must be back with it by itself.
+# in a headless sway, and the client must be back with it by itself. Then
+# the client is told to go to another engine, and must be found there.
 # Nothing appears on the real desktop, no sound is played, and neither
 # the user's key nor the user's list of known engines is touched.
 #
@@ -9,8 +10,13 @@
 #
 # Run from the repository root inside the dev shell, after `cargo build`.
 # With a directory, screenshots are saved there: with the engine, without
-# it, and with it again.
+# it, with it again, and with the other engine.
 set -eu
+
+# A session bus of its own, for telling the client what to do.
+if [ -z "${HUGIN_BACK_INNER:-}" ]; then
+    HUGIN_BACK_INNER=1 exec dbus-run-session -- "$0" "$@"
+fi
 
 shots=${1:-}
 sway=$(nix build --no-link --print-out-paths nixpkgs#sway)/bin/sway
@@ -18,11 +24,11 @@ grim=$(nix build --no-link --print-out-paths nixpkgs#grim)/bin/grim
 
 runtime=$(mktemp -d "${XDG_RUNTIME_DIR:-/tmp}/hugin-back.XXXXXX")
 cleanup() {
-    kill $gtk_pid $sway_pid $engine_pid 2>/dev/null || true
+    kill $gtk_pid $sway_pid $engine_pid $other_pid 2>/dev/null || true
     wait 2>/dev/null || true
     rm -rf "$runtime"
 }
-gtk_pid= sway_pid= engine_pid=
+gtk_pid= sway_pid= engine_pid= other_pid=
 trap cleanup EXIT
 
 export XDG_RUNTIME_DIR=$runtime
@@ -84,3 +90,23 @@ client_is_there || { echo "FAIL: the client did not come back"; cat "$runtime/gt
 sleep 3
 shot 3-back
 echo "ok: the client came back to its engine"
+
+# Another engine, and the client sent there by its `engine` action.
+other=quic:127.0.0.1:$((port + 1))
+target/debug/hugind --listen "$other" --device sim,center=14100000 2>> "$runtime/other.log" &
+other_pid=$!
+sleep 1
+gapplication action "se.hugin.Gtk.back$$" engine "'$other'"
+there=
+for _ in $(seq 1 100); do
+    if target/debug/hugin-ctl -c "$other" stats 2> /dev/null | grep -q hugin-gtk; then
+        there=1; break
+    fi
+    sleep 0.1
+done
+[ -n "$there" ] || { echo "FAIL: the client did not go to the other engine"; cat "$runtime/gtk.log"; exit 1; }
+sleep 1
+client_is_there && { echo "FAIL: the client is still with the first engine"; exit 1; }
+sleep 3
+shot 4-other
+echo "ok: the client went to another engine when told"
