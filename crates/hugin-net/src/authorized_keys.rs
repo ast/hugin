@@ -1,47 +1,60 @@
 use crate::{Grant, NetError, PublicKey};
 use hugin_proto::Access;
+use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::SystemTime;
 use tracing::{info, warn};
 
 /// The keys an engine lets in: one `ed25519 BASE64 NAME [listen]` per
 /// line, as ssh keeps its authorised keys. A key marked `listen` may
 /// subscribe and ask, but not command. The file is the user's: the
-/// engine only reads it, again whenever it has changed.
+/// engine only reads it, anew for every client that comes.
 #[derive(Debug)]
 pub struct AuthorizedKeys {
     path: PathBuf,
     read: Mutex<Read>,
 }
 
-/// The list in force, and the file it was read from as it then was.
+/// The list in force, and the file as it was last looked at: whether
+/// it could be used or not.
 #[derive(Debug)]
 struct Read {
-    stamp: Option<Stamp>,
+    seen: Seen,
     entries: Vec<(PublicKey, Grant)>,
 }
 
-/// What tells one state of the file from another.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Stamp {
-    modified: SystemTime,
-    len: u64,
+/// What a look at the file found.
+#[derive(Debug, PartialEq, Eq)]
+enum Seen {
+    /// What stands in it; nothing, for a file that is not there.
+    Text(String),
+    /// It could not be read at all, and why.
+    Unreadable(String),
 }
 
 impl AuthorizedKeys {
     /// A file that is not there is a list with nobody on it.
     pub fn load(path: &Path) -> Result<AuthorizedKeys, NetError> {
+        let text = text(path)?;
+        let entries = entries(path, &text)?;
         Ok(AuthorizedKeys {
             path: path.to_path_buf(),
-            read: Mutex::new(read(path)?),
+            read: Mutex::new(Read {
+                seen: Seen::Text(text),
+                entries,
+            }),
         })
     }
 
     /// Where a user's list is kept: `~/.config/hugin/authorized_keys`.
-    pub fn default_path() -> PathBuf {
-        crate::KnownEngines::default_path().with_file_name("authorized_keys")
+    /// `None` for one without a home: there is then no place that is
+    /// surely its own, and the list must be named.
+    pub fn default_path() -> Option<PathBuf> {
+        default_path_in(
+            std::env::var_os("XDG_CONFIG_HOME"),
+            std::env::var_os("HOME"),
+        )
     }
 
     pub fn path(&self) -> &Path {
@@ -50,68 +63,91 @@ impl AuthorizedKeys {
 
     /// What `key` may do, if it is on the list as the file now has it.
     /// The last line for a key is the one that counts.
+    ///
+    /// The file is looked at every time: it is small, clients come
+    /// seldom, and neither its time nor its size can be trusted to tell
+    /// that a key in it was exchanged for another.
     pub fn grant(&self, key: &PublicKey) -> Option<Grant> {
+        let seen = match text(&self.path) {
+            Ok(text) => Seen::Text(text),
+            Err(err) => Seen::Unreadable(err.to_string()),
+        };
         let mut list = self.read.lock().unwrap_or_else(|err| err.into_inner());
-        if stamp(&self.path) != list.stamp {
-            match read(&self.path) {
-                Ok(new) => {
+        if seen != list.seen {
+            let new = match &seen {
+                Seen::Text(text) => entries(&self.path, text).map_err(|err| err.to_string()),
+                Seen::Unreadable(why) => Err(why.clone()),
+            };
+            match new {
+                Ok(entries) => {
                     info!(
                         file = %self.path.display(),
-                        keys = new.entries.len(),
+                        keys = entries.len(),
                         "the authorised keys were read again"
                     );
-                    *list = new;
+                    list.entries = entries;
                 }
                 // A mistake in the file lets nobody in and puts nobody
                 // out: the list stays as it was until the file is right.
                 // Said once for each state the file is found in.
                 Err(err) => {
-                    warn!(%err, "the authorised keys could not be read; the list stays as it was");
-                    list.stamp = stamp(&self.path);
+                    warn!(%err, "the authorised keys cannot be used; the list stays as it was");
                 }
             }
+            list.seen = seen;
         }
         let (_, grant) = list.entries.iter().rev().find(|(known, _)| known == key)?;
         Some(grant.clone())
     }
 }
 
-fn stamp(path: &Path) -> Option<Stamp> {
-    let meta = fs::metadata(path).ok()?;
-    Some(Stamp {
-        modified: meta.modified().ok()?,
-        len: meta.len(),
-    })
+fn default_path_in(xdg_config: Option<OsString>, home: Option<OsString>) -> Option<PathBuf> {
+    let config = xdg_config
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .or_else(|| {
+            home.map(PathBuf::from)
+                .filter(|path| path.is_absolute())
+                .map(|home| home.join(".config"))
+        })?;
+    Some(config.join("hugin").join("authorized_keys"))
 }
 
-fn read(path: &Path) -> Result<Read, NetError> {
-    // The stamp is taken first: a file changed while it is read then
-    // differs from its stamp, and is read once more.
-    let stamp = stamp(path);
-    let text = match fs::read_to_string(path) {
-        Ok(text) => text,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(source) => {
-            return Err(NetError::File {
-                path: path.to_path_buf(),
-                source,
-            });
-        }
+/// What stands in the file; nothing, if it is not there.
+fn text(path: &Path) -> Result<String, NetError> {
+    match fs::read_to_string(path) {
+        Ok(text) => Ok(text),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(source) => Err(NetError::File {
+            path: path.to_path_buf(),
+            source,
+        }),
+    }
+}
+
+fn entries(path: &Path, text: &str) -> Result<Vec<(PublicKey, Grant)>, NetError> {
+    let bad = |line: usize, reason: String| NetError::BadAuthorizedKeys {
+        path: path.to_path_buf(),
+        line,
+        reason,
     };
+    // A last line that is not ended may be one that is still being
+    // written: half of "NAME listen" is "NAME", which may command.
+    if !text.is_empty() && !text.ends_with('\n') {
+        return Err(bad(
+            text.lines().count(),
+            "the line is not ended (the file may be half written)".into(),
+        ));
+    }
     let mut entries = Vec::new();
     for (index, line) in text.lines().enumerate() {
         let line = line.trim();
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        let entry = entry(line).map_err(|reason| NetError::BadAuthorizedKeys {
-            path: path.to_path_buf(),
-            line: index + 1,
-            reason,
-        })?;
-        entries.push(entry);
+        entries.push(entry(line).map_err(|reason| bad(index + 1, reason))?);
     }
-    Ok(Read { stamp, entries })
+    Ok(entries)
 }
 
 fn entry(line: &str) -> Result<(PublicKey, Grant), String> {
@@ -138,7 +174,7 @@ fn entry(line: &str) -> Result<(PublicKey, Grant), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
+    use std::time::{Duration, SystemTime};
 
     fn line(key: &PublicKey, rest: &str) -> String {
         format!("{} {rest}\n", key.to_text())
@@ -249,6 +285,58 @@ mod tests {
         write(&path, &line(&other, "other"), 120);
         assert!(keys.grant(&other).is_some());
         assert_eq!(keys.grant(&key), None);
+    }
+
+    #[test]
+    fn a_key_exchanged_for_another_is_noticed_whatever_the_file_says_of_its_age() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("authorized_keys");
+        let (old, new) = (PublicKey([6; 32]), PublicKey([7; 32]));
+        write(&path, &line(&old, "mine"), 0);
+        let keys = AuthorizedKeys::load(&path).unwrap();
+        assert!(keys.grant(&old).is_some());
+        // As long as before, and no younger: as in a store where every
+        // file has the same time, or copied with its time kept.
+        write(&path, &line(&new, "mine"), 0);
+        assert_eq!(keys.grant(&old), None);
+        assert!(keys.grant(&new).is_some());
+    }
+
+    #[test]
+    fn a_last_line_left_unended_is_not_taken() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("authorized_keys");
+        let (key, guest) = (PublicKey([8; 32]), PublicKey([9; 32]));
+        write(&path, &line(&key, "mine"), 0);
+        let keys = AuthorizedKeys::load(&path).unwrap();
+        // Caught while " listen" was yet to be written.
+        write(
+            &path,
+            &format!("{}{} guest", line(&key, "mine"), guest.to_text()),
+            60,
+        );
+        assert_eq!(keys.grant(&guest), None);
+        assert!(keys.grant(&key).is_some());
+        write(
+            &path,
+            &format!("{}{}", line(&key, "mine"), line(&guest, "guest listen")),
+            120,
+        );
+        assert_eq!(keys.grant(&guest).unwrap().access, Access::Listen);
+    }
+
+    #[test]
+    fn without_a_home_there_is_no_place_to_look_by_default() {
+        assert_eq!(default_path_in(None, None), None);
+        assert_eq!(default_path_in(Some("relative".into()), None), None);
+        assert_eq!(
+            default_path_in(None, Some("/home/me".into())),
+            Some(PathBuf::from("/home/me/.config/hugin/authorized_keys"))
+        );
+        assert_eq!(
+            default_path_in(Some("/etc/xdg".into()), Some("/home/me".into())),
+            Some(PathBuf::from("/etc/xdg/hugin/authorized_keys"))
+        );
     }
 
     #[test]

@@ -55,8 +55,9 @@ pub enum Act {
     /// (quic:HOST:PORT, unix:PATH) or the name one announces itself under.
     Engine(String),
     /// Trust the engine that was met for the first time and is being
-    /// asked about, and connect to it.
-    EngineTrust,
+    /// asked about, and connect to it. The text is the fingerprint of
+    /// the key it showed: an answer about another key changes nothing.
+    EngineTrust(String),
     /// Keep the strongest level each frequency has had as a second curve.
     PeakHold(bool),
     /// Forget the strongest levels kept.
@@ -308,9 +309,9 @@ pub const ACTIONS: &[ActionSpec] = &[
     ),
     spec(
         "engine-trust",
-        Param::None,
+        Param::Text,
         State::None,
-        "Trust the engine met for the first time that is being asked about, and connect to it",
+        "Trust the engine being asked about, if this is the fingerprint of its key (SHA256:…)",
     ),
     spec(
         "palette",
@@ -503,7 +504,7 @@ impl Act {
             "decay" => float().map(Act::Decay),
             "palette" => text().map(Act::Palette),
             "engine" => text().map(Act::Engine),
-            "engine-trust" => plain(Act::EngineTrust),
+            "engine-trust" => text().map(Act::EngineTrust),
             "peak-hold" => on().map(Act::PeakHold),
             "peak-clear" => plain(Act::PeakClear),
             "panel" => on().map(Act::Panel),

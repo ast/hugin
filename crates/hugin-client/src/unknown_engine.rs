@@ -16,6 +16,13 @@ pub struct UnknownEngine {
 }
 
 impl UnknownEngine {
+    /// Whether `fingerprint` is that of the key this engine showed: what
+    /// an answer to "trust it?" must say, to be an answer about this
+    /// engine and not another.
+    pub fn shows(&self, fingerprint: &str) -> bool {
+        self.key.fingerprint().to_string() == fingerprint.trim()
+    }
+
     /// Remembers the engine's key: from now on it is known, and one with
     /// another key in its place is refused.
     pub fn trust(&self) -> Result<(), ClientError> {
@@ -24,5 +31,23 @@ impl UnknownEngine {
             known.pin(&self.label, &self.key)?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_answer_is_about_the_key_it_names() {
+        let unknown = UnknownEngine {
+            called: "shack".into(),
+            label: "name:shack".into(),
+            key: PublicKey([1; 32]),
+            known_engines: PathBuf::from("/nowhere"),
+        };
+        assert!(unknown.shows(&PublicKey([1; 32]).fingerprint().to_string()));
+        assert!(!unknown.shows(&PublicKey([2; 32]).fingerprint().to_string()));
+        assert!(!unknown.shows(""));
     }
 }

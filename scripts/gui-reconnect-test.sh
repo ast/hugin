@@ -81,7 +81,13 @@ sleep 4
 # An engine not met before is asked about, and not connected to unasked.
 client_is_there && { echo "FAIL: the client trusted an engine it had not met"; exit 1; }
 shot 0-asking
-gapplication action "se.hugin.Gtk.back$$" engine-trust
+# The answer names the key: one about another key changes nothing.
+gapplication action "se.hugin.Gtk.back$$" engine-trust "'SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'"
+sleep 2
+client_is_there && { echo "FAIL: the client trusted an engine on an answer about another key"; exit 1; }
+# What the engine says of itself when it starts.
+fingerprint=$(grep -o 'SHA256:[A-Za-z0-9+/]*' "$runtime/hugind.log" | head -n 1)
+gapplication action "se.hugin.Gtk.back$$" engine-trust "'$fingerprint'"
 for _ in $(seq 1 50); do
     client_is_there && break
     sleep 0.1
@@ -113,7 +119,7 @@ other_pid=$!
 sleep 1
 gapplication action "se.hugin.Gtk.back$$" engine "'$other'"
 sleep 2
-gapplication action "se.hugin.Gtk.back$$" engine-trust
+gapplication action "se.hugin.Gtk.back$$" engine-trust "'$(grep -o 'SHA256:[A-Za-z0-9+/]*' "$runtime/other.log" | head -n 1)'"
 there=
 for _ in $(seq 1 100); do
     if hugin_ctl -c "$other" stats 2> /dev/null | grep -q hugin-gtk; then

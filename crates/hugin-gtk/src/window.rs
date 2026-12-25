@@ -65,6 +65,8 @@ pub struct Window {
     /// waiting for its answer, by its number; and how many were asked.
     asking: Rc<Cell<Option<u32>>>,
     asked: Cell<u32>,
+    /// The fingerprint that question shows.
+    asking_about: RefCell<Option<String>>,
     /// Takes the question off the screen when it is answered elsewhere.
     question: RefCell<Option<gtk::gio::Cancellable>>,
     /// The windows beside the main one, while they are up: the keys,
@@ -171,6 +173,7 @@ impl Window {
             notice: Notice::new(),
             asking: Rc::new(Cell::new(None)),
             asked: Cell::new(0),
+            asking_about: RefCell::new(None),
             question: RefCell::new(None),
             shortcuts: glib::WeakRef::new(),
             about: glib::WeakRef::new(),
@@ -472,6 +475,7 @@ impl Window {
         self.asking.set(Some(asked));
         let shown = gtk::gio::Cancellable::new();
         *self.question.borrow_mut() = Some(shown.clone());
+        *self.asking_about.borrow_mut() = Some(fingerprint.to_string());
         let dialog = gtk::AlertDialog::builder()
             .modal(true)
             .message(format!("Trust the engine {engine}?"))
@@ -487,11 +491,12 @@ impl Window {
             .build();
         let parent = self.view.root().and_downcast::<gtk::Window>();
         let (app, asking) = (self.app.clone(), Rc::clone(&self.asking));
+        let answer = fingerprint.to_variant();
         dialog.choose(parent.as_ref(), Some(&shown), move |choice| {
             // Only while this is still the question: an answer to one
             // about another engine must not be taken for this one.
             if choice == Ok(1) && asking.get() == Some(asked) {
-                app.activate_action("engine-trust", None);
+                app.activate_action("engine-trust", Some(&answer));
             }
         });
     }
@@ -503,6 +508,7 @@ impl Window {
         if let Some(shown) = self.question.borrow_mut().take() {
             shown.cancel();
         }
+        self.asking_about.borrow_mut().take();
         self.asking.take().is_some()
     }
 

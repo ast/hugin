@@ -96,7 +96,7 @@ line. A client shows its line with
 
 and one that is refused is told the line to add. With ` listen` after
 the name a client may listen and look, but not change anything. The file
-is read again when it changes; no restart is needed.
+is read anew for every client that comes; no restart is needed.
 
 The first time a client meets an engine it shows the fingerprint of the
 engine's key and asks: `hugin-gtk` in a dialog, `hugin-ctl` by refusing

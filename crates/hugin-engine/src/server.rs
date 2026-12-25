@@ -55,16 +55,25 @@ pub async fn serve_unix(listener: UnixListener, engine: EngineHandle) {
 /// here. One it does not let in is told so, with its key, and no more.
 pub async fn serve_quic(listener: QuicListener, engine: EngineHandle, admission: Arc<Admission>) {
     while let Some((conn, peer)) = listener.accept().await {
-        let admitted = admission.admit(&peer.key);
-        let key = peer.key.fingerprint();
-        match &admitted {
-            Ok(grant) => info!(
-                addr = %peer.addr, %key, name = grant.name, access = %grant.access,
-                "client let in"
-            ),
-            Err(_) => info!(addr = %peer.addr, %key, "client with a key not on the list refused"),
-        }
-        spawn_connection(conn, engine.clone(), peer.addr.to_string(), admitted);
+        let (engine, admission) = (engine.clone(), Arc::clone(&admission));
+        // The list is a file, and reading it may take its time: not
+        // here, where the next client waits.
+        tokio::spawn(async move {
+            let asked = tokio::task::spawn_blocking(move || admission.admit(&peer.key)).await;
+            let admitted =
+                asked.unwrap_or_else(|_| Err("this engine could not look you up".into()));
+            let key = peer.key.fingerprint();
+            match &admitted {
+                Ok(grant) => info!(
+                    addr = %peer.addr, %key, name = grant.name, access = %grant.access,
+                    "client let in"
+                ),
+                Err(_) => {
+                    info!(addr = %peer.addr, %key, "client with a key not on the list refused")
+                }
+            }
+            serve_connection(conn, engine, peer.addr.to_string(), admitted).await;
+        });
     }
 }
 
@@ -74,7 +83,16 @@ fn spawn_connection(
     peer: String,
     admitted: Result<Grant, String>,
 ) {
-    tokio::spawn(async move {
+    tokio::spawn(serve_connection(conn, engine, peer, admitted));
+}
+
+async fn serve_connection(
+    conn: ServerConn,
+    engine: EngineHandle,
+    peer: String,
+    admitted: Result<Grant, String>,
+) {
+    {
         match run_connection(conn, engine, admitted).await {
             Ok(()) => debug!(peer, "connection closed"),
             // A peer that just goes away (including the liveness probe in
@@ -82,7 +100,7 @@ fn spawn_connection(
             Err(err) if err.is_disconnect() => debug!(peer, %err, "connection dropped"),
             Err(err) => warn!(peer, %err, "connection ended"),
         }
-    });
+    }
 }
 
 async fn accept_failed(err: io::Error) {

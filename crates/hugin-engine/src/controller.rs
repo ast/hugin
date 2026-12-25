@@ -196,11 +196,11 @@ impl Controller {
             ClientMsg::Cmd { req, cmd } => {
                 // Here, where every client's command passes, and nowhere
                 // else: one that may only listen changes nothing.
-                let listens = self
+                let may_command = self
                     .clients
                     .get(&client)
-                    .is_some_and(|entry| entry.access == Access::Listen);
-                let result = if listens {
+                    .is_some_and(|entry| entry.access == Access::Control);
+                let result = if !may_command {
                     Err("this client's key may only listen at this engine".to_string())
                 } else {
                     self.apply(Some(client), cmd)

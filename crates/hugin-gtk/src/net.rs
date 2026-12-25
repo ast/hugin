@@ -69,9 +69,10 @@ pub enum NetRequest {
     /// Leave the engine and connect to this one.
     Engine(EngineRef),
     /// The engine that was asked about (`UiEvent::UnknownEngine`) is the
-    /// one meant: remember its key and connect to it. Nothing, when no
-    /// engine is being asked about.
-    Trust,
+    /// one meant: remember its key and connect to it. The text is the
+    /// fingerprint the user was shown; nothing happens unless it is that
+    /// of the key the engine being asked about showed.
+    Trust(String),
 }
 
 /// Connects to the engine, and to it again whenever it is lost. Returns a
@@ -135,7 +136,7 @@ pub fn spawn(
                                 },
                                 request = requests.recv() => match request {
                                     Some(NetRequest::Engine(engine)) => break Err(engine),
-                                    Some(NetRequest::Trust) => {}
+                                    Some(NetRequest::Trust(_)) => {}
                                     None => return Ok(()),
                                 },
                             }
@@ -178,8 +179,12 @@ pub fn spawn(
                                         met = false;
                                         break;
                                     }
-                                    Some(NetRequest::Trust) => {
-                                        let Some(unknown) = unknown.take() else { continue };
+                                    Some(NetRequest::Trust(fingerprint)) => {
+                                        // An answer about another key
+                                        // than this engine's is none.
+                                        let Some(unknown) = unknown.take_if(|unknown| unknown.shows(&fingerprint)) else {
+                                            continue;
+                                        };
                                         match unknown.trust() {
                                             // The same engine again, now known.
                                             Ok(()) => break,
@@ -211,7 +216,7 @@ pub fn spawn(
                             tokio::select! {
                                 request = requests.recv() => match request {
                                     Some(NetRequest::Engine(engine)) => return Ok(Some(engine)),
-                                    Some(NetRequest::Trust) => {}
+                                    Some(NetRequest::Trust(_)) => {}
                                     None => return Ok(None),
                                 },
                                 msg = outgoing.recv() => match msg {

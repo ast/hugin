@@ -67,7 +67,7 @@ it answers.
    media streams.
 4. The client sends `Hello { client_name }`. A client that will not
    trust the engine's key (see "Identity and trust") closes here instead,
-   having said nothing.
+   without sending it.
 5. The engine answers `ServerHello::Welcome` with the client's id, the
    engine's version, the state revision, a snapshot of the whole state,
    the demodulators there are, and what the client may do (`Access`). To
@@ -175,10 +175,13 @@ word, for the reader and the log. A fourth word `listen` gives
 `Access::Listen` in place of `Access::Control`: such a client may
 subscribe, ping and ask for statistics, and each of its commands is
 answered `CmdResult` with an error and carried out not at all. The last
-line for a key counts. The file is read again when it has changed; a
-file that cannot be read then changes nothing until it is right. A
+line for a key counts. The file is read anew for every client that
+comes; one that cannot be used then (unreadable, a line that is wrong,
+a last line not ended, as in a file half written) changes nothing until
+it is right. A
 change is for those who connect after it: a connection already made
-lasts until it ends. A missing file lets in nobody. `hugind
+lasts until it ends. A missing file lets in nobody; an engine without a
+home directory must be told the file. `hugind
 --allow-anyone` lets in every key with `Access::Control`, for a network
 that is one's own.
 

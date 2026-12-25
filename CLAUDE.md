@@ -357,8 +357,8 @@ More crates are added per milestone (further hardware backends, decoders).
   use. The client remembers each engine's (`KnownEngines`, as ssh does)
   and refuses a changed one: by address for an engine given by address,
   by name for one found by name (mDNS can be answered by anyone). TLS checks keys, never names or dates.
-- An engine lets in the keys in its list (`AuthorizedKeys`, read again
-  when the file changes; `Admission`), asked at the door in `serve_quic`;
+- An engine lets in the keys in its list (`AuthorizedKeys`, read anew
+  for every client; `Admission`), asked at the door in `serve_quic`;
   another key is answered `Reject` with the line to add. What a key may
   do (`Access`) goes with the client into the controller, the one place
   a `listen` client's commands are refused. The Unix socket has full
@@ -366,7 +366,8 @@ More crates are added per milestone (further hardware backends, decoders).
 - A client does not trust an engine it has not met
   (`NetConfig::accept_new`): the connection ends before `Hello` with
   `ClientError::UnknownEngine`, whose `trust()` remembers the key. In
-  `hugin-gtk` the question is answered by the action `engine-trust`.
+  `hugin-gtk` the question is answered by the action `engine-trust`,
+  which names the fingerprint it trusts.
 - Both ends keep the link alive (2 s) and give up after 8 s of silence;
   an engine that shuts down says so (`QuicCloser`). A client that means to
   stay uses `Reconnect` (with `Backoff`), which stops only where trying

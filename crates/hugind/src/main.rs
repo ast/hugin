@@ -32,7 +32,7 @@ struct Args {
     /// "ed25519 BASE64 NAME", or "ed25519 BASE64 NAME listen" for one
     /// that may listen but not command. A client shows its line with
     /// `hugin-ctl key show`, and one that is refused is told it. The file
-    /// is read again when it changes. Defaults to
+    /// is read anew for every client that comes. Defaults to
     /// ~/.config/hugin/authorized_keys.
     #[arg(long, value_name = "FILE", conflicts_with = "allow_anyone")]
     authorized_keys: Option<PathBuf>,
@@ -152,7 +152,11 @@ async fn run(args: Args) -> Result<()> {
                         let path = args
                             .authorized_keys
                             .clone()
-                            .unwrap_or_else(AuthorizedKeys::default_path);
+                            .or_else(AuthorizedKeys::default_path)
+                            .context(
+                                "no home directory to look for authorized_keys in: \
+                                 say who is let in with --authorized-keys FILE",
+                            )?;
                         let keys = AuthorizedKeys::load(&path)?;
                         info!(file = %path.display(), "clients are let in by the keys in this file");
                         admission.insert(Arc::new(Admission::Listed(keys)))

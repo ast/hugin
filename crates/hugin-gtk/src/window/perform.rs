@@ -105,14 +105,20 @@ impl Window {
                 Ok(engine) => self.switch_engine(engine),
                 Err(reason) => eprintln!("hugin-gtk: {reason}"),
             },
-            Act::EngineTrust => {
-                // Said at once; if no engine is being asked about, the
-                // network thread makes nothing of it.
-                if self.question_settled() {
+            Act::EngineTrust(fingerprint) => {
+                // Only an answer to the question that is up, about the
+                // key it shows; the network thread checks the same of
+                // the key it holds.
+                if self.asking_about.borrow().as_deref() == Some(fingerprint.trim()) {
+                    self.question_settled();
                     self.session.set_fault(String::new());
                     self.session.waiting("Connecting to the engine".to_string());
+                    let _ = self.to_net.send(NetRequest::Trust(fingerprint));
+                } else {
+                    eprintln!(
+                        "hugin-gtk: no engine with the key {fingerprint} is being asked about"
+                    );
                 }
-                let _ = self.to_net.send(NetRequest::Trust);
             }
             Act::Palette(name) => match Palette::parse(&name) {
                 Some(palette) => {
