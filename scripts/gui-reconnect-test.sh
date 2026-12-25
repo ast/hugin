@@ -43,7 +43,7 @@ engine=quic:127.0.0.1:$port
 ctl="target/debug/hugin-ctl -c $engine"
 
 start_engine() {
-    target/debug/hugind --listen "$engine" --device sim 2>> "$runtime/hugind.log" &
+    target/debug/hugind --listen "$engine" --allow-anyone --device sim 2>> "$runtime/hugind.log" &
     engine_pid=$!
     for _ in $(seq 1 50); do
         $ctl ping --count 1 > /dev/null 2>&1 && return
@@ -93,7 +93,7 @@ echo "ok: the client came back to its engine"
 
 # Another engine, and the client sent there by its `engine` action.
 other=quic:127.0.0.1:$((port + 1))
-target/debug/hugind --listen "$other" --device sim,center=14100000 2>> "$runtime/other.log" &
+target/debug/hugind --listen "$other" --allow-anyone --device sim,center=14100000 2>> "$runtime/other.log" &
 other_pid=$!
 sleep 1
 gapplication action "se.hugin.Gtk.back$$" engine "'$other'"

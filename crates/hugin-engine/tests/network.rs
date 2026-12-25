@@ -192,7 +192,11 @@ impl Stoppable {
                 }
             }
         };
-        let serving = tokio::spawn(hugin_engine::serve_quic(listener, engine.handle()));
+        let serving = tokio::spawn(hugin_engine::serve_quic(
+            listener,
+            engine.handle(),
+            std::sync::Arc::new(hugin_net::Admission::Anyone),
+        ));
         Stoppable {
             serving,
             _engine: engine,

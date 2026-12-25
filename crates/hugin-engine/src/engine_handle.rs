@@ -1,7 +1,7 @@
 use crate::controller_msg::ControllerMsg;
 use crate::{AudioPacket, EngineGone, Joined};
 use crossbeam_channel::Sender;
-use hugin_proto::{ClientMsg, Command, ServerMsg};
+use hugin_proto::{Access, ClientMsg, Command, ServerMsg};
 use hugin_types::{ChannelId, ClientId};
 use std::sync::Arc;
 use tokio::sync::{broadcast, mpsc, oneshot};
@@ -17,17 +17,19 @@ impl EngineHandle {
         EngineHandle { tx }
     }
 
-    /// Registers a new client. `direct` receives the messages addressed to
-    /// this client alone, such as command results.
+    /// Registers a new client, with what it may do. `direct` receives the
+    /// messages addressed to this client alone, such as command results.
     pub async fn join(
         &self,
         name: String,
+        access: Access,
         direct: mpsc::Sender<ServerMsg>,
     ) -> Result<Joined, EngineGone> {
         let (reply, joined) = oneshot::channel();
         self.tx
             .send(ControllerMsg::Join {
                 name,
+                access,
                 direct,
                 reply,
             })

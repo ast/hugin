@@ -1,7 +1,7 @@
 use crate::audio_sub::AudioSub;
 use crate::spectrum_sub::SpectrumSub;
 use crate::{ClientCounters, ConnError, EngineGone, EngineHandle};
-use hugin_net::{FrameReader, HANDSHAKE_TIMEOUT, Lanes, ServerConn};
+use hugin_net::{FrameReader, Grant, HANDSHAKE_TIMEOUT, Lanes, ServerConn};
 use hugin_proto::{ClientMsg, Frame, Hello, ServerHello, ServerMsg, StreamSpec, SubInfo, Welcome};
 use hugin_types::ClientId;
 use std::collections::HashMap;
@@ -95,9 +95,16 @@ fn control<T: serde::Serialize>(lanes: &Lanes, msg: &T) -> Result<(), ConnError>
 /// The loop only moves messages between queues. What is sent waits in the
 /// connection's lanes, each written by a task of its own, so a client that
 /// is slow to read holds up neither its own pings nor anybody else.
-pub async fn run_connection(conn: ServerConn, engine: EngineHandle) -> Result<(), ConnError> {
+///
+/// `admitted` is what the client may do here, or else why it is not let
+/// in: that is its answer to `Hello`, and the end of the connection.
+pub async fn run_connection(
+    conn: ServerConn,
+    engine: EngineHandle,
+    admitted: Result<Grant, String>,
+) -> Result<(), ConnError> {
     let (reader, lanes, link) = conn.start().await?;
-    let ended = serve(reader, lanes, engine).await;
+    let ended = serve(reader, lanes, engine, admitted).await;
     // A client that is let go is told so, and its connection is closed
     // whether or not it is taking what it was sent.
     if let Err(err) = &ended {
@@ -110,6 +117,7 @@ async fn serve(
     mut reader: FrameReader,
     lanes: Lanes,
     engine: EngineHandle,
+    admitted: Result<Grant, String>,
 ) -> Result<(), ConnError> {
     let hello: Hello = match timeout(HANDSHAKE_TIMEOUT, reader.next()).await {
         Err(_) => return Err(ConnError::HandshakeTimeout),
@@ -117,8 +125,17 @@ async fn serve(
         Ok(Some(frame)) => frame?.decode_control()?,
     };
 
+    let grant = match admitted {
+        Ok(grant) => grant,
+        // Said in the control lane, which is let run out before the
+        // connection is closed: the client gets to read it.
+        Err(reason) => return control(&lanes, &ServerHello::Reject { reason }),
+    };
+
     let (direct_tx, mut direct_rx) = mpsc::channel(DIRECT_QUEUE);
-    let joined = engine.join(hello.client_name, direct_tx).await?;
+    let joined = engine
+        .join(hello.client_name, grant.access, direct_tx)
+        .await?;
     let client = joined.client_id;
     let _leave = LeaveGuard {
         engine: engine.clone(),
@@ -137,7 +154,7 @@ async fn serve(
         revision: joined.revision,
         snapshot: joined.snapshot,
         demods: joined.demods,
-        access: hugin_proto::Access::Control,
+        access: grant.access,
     }));
     control(&lanes, &welcome)?;
 

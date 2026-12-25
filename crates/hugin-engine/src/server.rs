@@ -1,9 +1,11 @@
 use crate::{EngineHandle, run_connection};
-use hugin_net::{QuicListener, ServerConn};
+use hugin_net::{Admission, Grant, QuicListener, ServerConn};
+use hugin_proto::Access;
 use std::fs::DirBuilder;
 use std::io;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::UnixListener;
 use tracing::{debug, info, warn};
@@ -33,10 +35,15 @@ pub fn bind_unix(path: &Path) -> io::Result<UnixListener> {
 pub async fn serve_unix(listener: UnixListener, engine: EngineHandle) {
     loop {
         match listener.accept().await {
+            // Whoever can open the socket is the machine's own.
             Ok((stream, _)) => spawn_connection(
                 ServerConn::from_stream(stream),
                 engine.clone(),
                 "unix".to_string(),
+                Ok(Grant {
+                    name: "local".to_string(),
+                    access: Access::Control,
+                }),
             ),
             Err(err) => accept_failed(err).await,
         }
@@ -44,17 +51,31 @@ pub async fn serve_unix(listener: UnixListener, engine: EngineHandle) {
 }
 
 /// Accepts clients over QUIC until the listener is closed. Each has
-/// shown a key of its own; which it is, is logged.
-pub async fn serve_quic(listener: QuicListener, engine: EngineHandle) {
+/// shown a key of its own, and `admission` says what that key may do
+/// here. One it does not let in is told so, with its key, and no more.
+pub async fn serve_quic(listener: QuicListener, engine: EngineHandle, admission: Arc<Admission>) {
     while let Some((conn, peer)) = listener.accept().await {
-        info!(addr = %peer.addr, key = %peer.key.fingerprint(), "client connected");
-        spawn_connection(conn, engine.clone(), peer.addr.to_string());
+        let admitted = admission.admit(&peer.key);
+        let key = peer.key.fingerprint();
+        match &admitted {
+            Ok(grant) => info!(
+                addr = %peer.addr, %key, name = grant.name, access = %grant.access,
+                "client let in"
+            ),
+            Err(_) => info!(addr = %peer.addr, %key, "client with a key not on the list refused"),
+        }
+        spawn_connection(conn, engine.clone(), peer.addr.to_string(), admitted);
     }
 }
 
-fn spawn_connection(conn: ServerConn, engine: EngineHandle, peer: String) {
+fn spawn_connection(
+    conn: ServerConn,
+    engine: EngineHandle,
+    peer: String,
+    admitted: Result<Grant, String>,
+) {
     tokio::spawn(async move {
-        match run_connection(conn, engine).await {
+        match run_connection(conn, engine, admitted).await {
             Ok(()) => debug!(peer, "connection closed"),
             // A peer that just goes away (including the liveness probe in
             // `bind_unix`) is not worth a warning.

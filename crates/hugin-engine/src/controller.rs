@@ -10,8 +10,8 @@ use crossbeam_channel::{Receiver, select};
 use hugin_device::{Converted, Driver, SourceEvent};
 use hugin_plugin_api::Registry;
 use hugin_proto::{
-    ChannelConfig, ClientMsg, ClientStats, Command, DemodDesc, EngineState, EngineStats, ServerMsg,
-    StateChange, StreamStats,
+    Access, ChannelConfig, ClientMsg, ClientStats, Command, DemodDesc, EngineState, EngineStats,
+    ServerMsg, StateChange, StreamStats,
 };
 use hugin_types::{ChannelId, ClientId, DeviceArgs, Location, ParamValue};
 use std::collections::HashMap;
@@ -55,6 +55,7 @@ fn spectrum_queue(sample_rate: f64, block_len: usize) -> usize {
 
 struct ClientEntry {
     name: String,
+    access: Access,
     counters: Arc<ClientCounters>,
     direct: mpsc::Sender<ServerMsg>,
 }
@@ -139,6 +140,7 @@ impl Controller {
         match msg {
             ControllerMsg::Join {
                 name,
+                access,
                 direct,
                 reply,
             } => {
@@ -156,11 +158,12 @@ impl Controller {
                     rows: self.rows.subscribe(),
                 };
                 if reply.send(joined).is_ok() {
-                    info!(client = %client_id, name, "client joined");
+                    info!(client = %client_id, name, %access, "client joined");
                     self.clients.insert(
                         client_id,
                         ClientEntry {
                             name,
+                            access,
                             counters,
                             direct,
                         },
@@ -191,7 +194,17 @@ impl Controller {
     fn on_client_msg(&mut self, client: ClientId, msg: ClientMsg) {
         match msg {
             ClientMsg::Cmd { req, cmd } => {
-                let result = self.apply(Some(client), cmd);
+                // Here, where every client's command passes, and nowhere
+                // else: one that may only listen changes nothing.
+                let listens = self
+                    .clients
+                    .get(&client)
+                    .is_some_and(|entry| entry.access == Access::Listen);
+                let result = if listens {
+                    Err("this client's key may only listen at this engine".to_string())
+                } else {
+                    self.apply(Some(client), cmd)
+                };
                 self.send_direct(client, ServerMsg::CmdResult { req, result });
             }
             // Subscriptions and pings are served by the connection itself.

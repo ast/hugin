@@ -8,10 +8,11 @@ use clap::Parser;
 use hugin_dev_sim::SimDriver;
 use hugin_device::Driver;
 use hugin_engine::{Engine, bind_unix, serve_quic, serve_unix};
-use hugin_net::{Identity, QuicListener};
+use hugin_net::{Admission, AuthorizedKeys, Identity, QuicListener};
 use hugin_proto::{Command, Endpoint};
 use hugin_types::{DeviceArgs, Location};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::signal::unix::{SignalKind, signal};
 use tracing::{info, warn};
@@ -22,10 +23,24 @@ struct Args {
     /// Where to listen: unix:PATH, or quic:HOST:PORT for clients on other
     /// machines (quic:0.0.0.0:7373 for every interface). May be given
     /// several times. Defaults to the per-user Unix socket. QUIC is
-    /// encrypted, and each end shows a key of its own; for now a client
-    /// with any key is let in, so listen only where the network is yours.
+    /// encrypted, and each end shows a key of its own: only clients whose
+    /// keys are in the file of authorised keys are let in.
     #[arg(long, value_name = "ENDPOINT")]
     listen: Vec<Endpoint>,
+
+    /// The keys of the clients let in over QUIC, one to a line:
+    /// "ed25519 BASE64 NAME", or "ed25519 BASE64 NAME listen" for one
+    /// that may listen but not command. A client shows its line with
+    /// `hugin-ctl key show`, and one that is refused is told it. The file
+    /// is read again when it changes. Defaults to
+    /// ~/.config/hugin/authorized_keys.
+    #[arg(long, value_name = "FILE", conflicts_with = "allow_anyone")]
+    authorized_keys: Option<PathBuf>,
+
+    /// Let in whoever reaches a QUIC listener, with full control. Only
+    /// for a network that is all yours.
+    #[arg(long)]
+    allow_anyone: bool,
 
     /// Receiver to open and start at launch: DRIVER or
     /// DRIVER,KEY=VALUE,... (for example "sim", "sim,rate=192000", "airspyhf", or
@@ -36,8 +51,7 @@ struct Args {
 
     /// Announce the engine on the local network by mDNS, under NAME or
     /// else this machine's name, so that clients can find it. Needs a QUIC
-    /// listener. Remember that anyone who can reach that port controls
-    /// the engine.
+    /// listener.
     #[arg(long, value_name = "NAME", num_args = 0..=1)]
     announce: Option<Option<String>>,
 
@@ -94,6 +108,8 @@ async fn run(args: Args) -> Result<()> {
     // needed, and then kept: clients remember it.
     let mut identity: Option<Identity> = None;
     let mut reachable_from_outside = false;
+    // Whom the network listeners let in. Read when first needed.
+    let mut admission: Option<Arc<Admission>> = None;
     for endpoint in &endpoints {
         match endpoint {
             Endpoint::Unix(path) => {
@@ -126,7 +142,23 @@ async fn run(args: Args) -> Result<()> {
                 quic_ports.push(local.port());
                 quic_closers.push(listener.closer());
                 reachable_from_outside |= !local.ip().is_loopback();
-                tokio::spawn(serve_quic(listener, engine.handle()));
+                let admission = match &admission {
+                    Some(admission) => admission,
+                    None if args.allow_anyone => {
+                        warn!("--allow-anyone: whoever reaches the port controls this engine");
+                        admission.insert(Arc::new(Admission::Anyone))
+                    }
+                    None => {
+                        let path = args
+                            .authorized_keys
+                            .clone()
+                            .unwrap_or_else(AuthorizedKeys::default_path);
+                        let keys = AuthorizedKeys::load(&path)?;
+                        info!(file = %path.display(), "clients are let in by the keys in this file");
+                        admission.insert(Arc::new(Admission::Listed(keys)))
+                    }
+                };
+                tokio::spawn(serve_quic(listener, engine.handle(), Arc::clone(admission)));
             }
         }
         info!(%endpoint, "listening");

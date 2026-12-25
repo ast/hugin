@@ -461,7 +461,11 @@ async fn the_link_to_an_engine_is_measured_where_there_is_one() {
     let listener =
         hugin_net::QuicListener::bind("127.0.0.1:0".parse().unwrap(), &identity).unwrap();
     let endpoint = Endpoint::Quic(listener.local_addr().to_string());
-    tokio::spawn(hugin_engine::serve_quic(listener, engine.handle()));
+    tokio::spawn(hugin_engine::serve_quic(
+        listener,
+        engine.handle(),
+        std::sync::Arc::new(hugin_net::Admission::Anyone),
+    ));
     let nowhere = Endpoint::Unix(bench.dir.path().join("no-such.sock"));
     let mut registry = Registry::with_local(vec![("far".into(), endpoint)], nowhere);
     // A key and a memory of the test's own, not the user's.

@@ -1,5 +1,5 @@
 use crate::{AudioPacket, Joined};
-use hugin_proto::{ClientMsg, Command, ServerMsg};
+use hugin_proto::{Access, ClientMsg, Command, ServerMsg};
 use hugin_types::{ChannelId, ClientId};
 use std::sync::Arc;
 use tokio::sync::{broadcast, mpsc, oneshot};
@@ -7,6 +7,8 @@ use tokio::sync::{broadcast, mpsc, oneshot};
 pub(crate) enum ControllerMsg {
     Join {
         name: String,
+        /// What the client may do.
+        access: Access,
         /// For messages addressed to this client only.
         direct: mpsc::Sender<ServerMsg>,
         reply: oneshot::Sender<Joined>,

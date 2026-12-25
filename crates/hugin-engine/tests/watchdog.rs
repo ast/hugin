@@ -85,7 +85,10 @@ impl Driver for SilentDriver {
 async fn snapshot(engine: &Engine) -> EngineState {
     let handle = engine.handle();
     let (direct, _messages) = mpsc::channel(8);
-    let joined = handle.join("watcher".into(), direct).await.unwrap();
+    let joined = handle
+        .join("watcher".into(), hugin_proto::Access::Control, direct)
+        .await
+        .unwrap();
     handle.leave(joined.client_id);
     joined.snapshot
 }
