@@ -1,6 +1,6 @@
 use hugin_types::StreamTime;
 
-/// 20 ms of a channel's audio: 960 mono samples at 48 kHz.
+/// One packet of a channel's audio: 20 ms, mono, at 48 kHz.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AudioPacket {
     pub t: StreamTime,
@@ -15,7 +15,7 @@ pub struct AudioPacket {
 }
 
 impl AudioPacket {
-    pub const SAMPLE_RATE: u32 = 48_000;
-    pub const SAMPLES: usize = 960;
-    pub const DURATION_US: u64 = 20_000;
+    pub const SAMPLE_RATE: u32 = hugin_proto::AUDIO_SAMPLE_RATE;
+    pub const SAMPLES: usize = hugin_proto::AUDIO_PACKET_SAMPLES;
+    pub const DURATION_US: u64 = hugin_proto::AUDIO_PACKET_US;
 }

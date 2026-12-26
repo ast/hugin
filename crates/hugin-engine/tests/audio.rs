@@ -5,8 +5,7 @@
 #[path = "support/test_engine.rs"]
 mod test_engine;
 
-use hugin_client::{Client, ServerEvent};
-use hugin_dev_sim::SimDriver;
+use hugin_client::ServerEvent;
 use hugin_proto::{
     AudioCodec, ChannelConfig, ChannelState, ChannelStatus, ClientMsg, Command, MediaHeader,
     MediaKind, ServerMsg, StateChange, StreamSpec, SubInfo,
@@ -14,74 +13,25 @@ use hugin_proto::{
 use hugin_types::{ChannelId, DeviceArgs, ParamValue};
 use std::f64::consts::TAU;
 use std::time::Duration;
-use test_engine::{TestEngine, Transport, both};
+use test_engine::{TestClient, TestEngine, Transport, both};
 
 const RATE: f64 = 48_000.0;
 
-fn start_engine(transport: Transport) -> TestEngine {
-    TestEngine::start(transport, vec![Box::new(SimDriver)])
-}
-
-async fn next_event(client: &mut Client) -> ServerEvent {
-    tokio::time::timeout(Duration::from_secs(10), client.recv())
-        .await
-        .expect("timed out waiting for the engine")
-        .expect("protocol error")
-        .expect("engine closed the connection")
-}
-
-/// Sends a command and returns its result together with the channel states
-/// broadcast before the result arrived.
-async fn command(client: &mut Client, cmd: Command) -> (Result<(), String>, Vec<ChannelState>) {
-    client.send(&ClientMsg::Cmd { req: 99, cmd }).await.unwrap();
-    // The result and the state changes travel separately; a ping marks the
-    // point by which both have arrived.
-    client.send(&ClientMsg::Ping(4242)).await.unwrap();
-    let (mut result, mut channels) = (None, Vec::new());
-    loop {
-        match next_event(client).await {
-            ServerEvent::Msg(ServerMsg::CmdResult { req: 99, result: r }) => result = Some(r),
-            ServerEvent::Msg(ServerMsg::State {
-                change: StateChange::ChannelAdded(state) | StateChange::ChannelChanged(state),
-                ..
-            }) => channels.push(state),
-            ServerEvent::Msg(ServerMsg::Pong(4242)) => {
-                // The pong can overtake the result, which comes through the
-                // controller.
-                if let Some(result) = result {
-                    return (result, channels);
-                }
-                client.send(&ClientMsg::Ping(4242)).await.unwrap();
-            }
-            _ => {}
-        }
-    }
-}
-
-async fn ok(client: &mut Client, cmd: Command) -> Vec<ChannelState> {
-    let (result, channels) = command(client, cmd).await;
-    result.expect("command refused");
-    channels
-}
-
-async fn start_sim(client: &mut Client) {
-    ok(client, Command::OpenDevice(DeviceArgs::new("sim"))).await;
-    ok(client, Command::StartStream).await;
-}
-
-async fn create_channel(client: &mut Client, freq_hz: f64, demod: &str) -> ChannelState {
+async fn create_channel(client: &mut TestClient, freq_hz: f64, demod: &str) -> ChannelState {
     let config = ChannelConfig {
         freq_hz,
         demod: format!("hugin.demod.{demod}"),
     };
-    ok(client, Command::CreateChannel(config))
+    client
+        .ok(Command::CreateChannel(config))
         .await
+        .channels()
         .pop()
         .expect("no channel state broadcast")
 }
 
 async fn subscribe(
-    client: &mut Client,
+    client: &mut TestClient,
     sub: u32,
     channel: ChannelId,
     codec: AudioCodec,
@@ -94,8 +44,7 @@ async fn subscribe(
         .await
         .unwrap();
     loop {
-        if let ServerEvent::Msg(ServerMsg::SubResult { sub: got, result }) =
-            next_event(client).await
+        if let ServerEvent::Msg(ServerMsg::SubResult { sub: got, result }) = client.next().await
             && got == sub
         {
             return result;
@@ -104,10 +53,10 @@ async fn subscribe(
 }
 
 /// The next `packets` audio frames of a subscription.
-async fn frames(client: &mut Client, sub: u32, packets: usize) -> Vec<(MediaHeader, Vec<u8>)> {
+async fn frames(client: &mut TestClient, sub: u32, packets: usize) -> Vec<(MediaHeader, Vec<u8>)> {
     let mut out = Vec::new();
     while out.len() < packets {
-        if let ServerEvent::Media(header, payload) = next_event(client).await
+        if let ServerEvent::Media(header, payload) = client.next().await
             && header.sub == sub
         {
             assert_eq!(header.kind, MediaKind::Audio);
@@ -133,7 +82,7 @@ fn decode_pcm(frames: &[(MediaHeader, Vec<u8>)]) -> Vec<f32> {
 
 /// Settled PCM audio of a channel: the first 0.4 s, while filters and gain
 /// control settle, are thrown away.
-async fn listen(client: &mut Client, channel: ChannelId) -> Vec<f32> {
+async fn listen(client: &mut TestClient, channel: ChannelId) -> Vec<f32> {
     let sub = 100 + channel.0;
     subscribe(client, sub, channel, AudioCodec::Pcm16)
         .await
@@ -163,7 +112,7 @@ fn level_db(audio: &[f32], freq: f64) -> f64 {
 #[tokio::test(flavor = "multi_thread")]
 async fn am_station_gives_its_tone() {
     both(async |transport| {
-        let engine = start_engine(transport);
+        let engine = TestEngine::with_sim(transport);
         let (mut client, welcome) = engine.connect("listener").await;
         let names: Vec<&str> = welcome
             .demods
@@ -171,7 +120,7 @@ async fn am_station_gives_its_tone() {
             .map(|demod| demod.name.as_str())
             .collect();
         assert_eq!(names, ["AM", "USB", "LSB", "CW"]);
-        start_sim(&mut client).await;
+        client.start_sim().await;
 
         // The simulated broadcast station: 1 kHz at 80 % modulation.
         let channel = create_channel(&mut client, 7_200_000.0, "am").await;
@@ -191,11 +140,10 @@ async fn am_station_gives_its_tone() {
         }
 
         // Moving the channel to the other station changes the tone.
-        let moved = ok(
-            &mut client,
-            Command::SetChannelFreq(channel.id, 7_300_000.0),
-        )
-        .await;
+        let moved = client
+            .ok(Command::SetChannelFreq(channel.id, 7_300_000.0))
+            .await
+            .channels();
         assert_eq!(moved[0].freq_hz, 7_300_000.0);
         let audio = listen(&mut client, channel.id).await;
         assert!(level_db(&audio, 400.0) > -16.0);
@@ -207,9 +155,9 @@ async fn am_station_gives_its_tone() {
 #[tokio::test(flavor = "multi_thread")]
 async fn sidebands_give_their_two_tones_only_on_the_right_side() {
     both(async |transport| {
-        let engine = start_engine(transport);
+        let engine = TestEngine::with_sim(transport);
         let (mut client, _) = engine.connect("listener").await;
-        start_sim(&mut client).await;
+        client.start_sim().await;
 
         let usb = create_channel(&mut client, 7_180_000.0, "usb").await;
         let lsb = create_channel(&mut client, 7_120_000.0, "lsb").await;
@@ -232,11 +180,10 @@ async fn sidebands_give_their_two_tones_only_on_the_right_side() {
         // Gain control, finding nothing else, turns up by most of its 80 dB
         // range, so what remains of the tone is audible but far below the level
         // of a wanted signal.
-        let changed = ok(
-            &mut client,
-            Command::SetChannelDemod(usb.id, "hugin.demod.lsb".into()),
-        )
-        .await;
+        let changed = client
+            .ok(Command::SetChannelDemod(usb.id, "hugin.demod.lsb".into()))
+            .await
+            .channels();
         assert_eq!(
             (changed[0].demod.as_str(), changed[0].passband),
             ("hugin.demod.lsb", (-2850.0, -150.0))
@@ -254,9 +201,9 @@ async fn sidebands_give_their_two_tones_only_on_the_right_side() {
 #[tokio::test(flavor = "multi_thread")]
 async fn morse_is_heard_at_the_chosen_pitch() {
     both(async |transport| {
-        let engine = start_engine(transport);
+        let engine = TestEngine::with_sim(transport);
         let (mut client, _) = engine.connect("listener").await;
-        start_sim(&mut client).await;
+        client.start_sim().await;
 
         let channel = create_channel(&mut client, 7_030_000.0, "cw").await;
         assert_eq!(
@@ -282,7 +229,7 @@ async fn morse_is_heard_at_the_chosen_pitch() {
             id: "pitch".into(),
             value: ParamValue::Float(500.0),
         };
-        let changed = ok(&mut client, pitch).await;
+        let changed = client.ok(pitch).await.channels();
         assert_eq!(changed[0].params[2].1, ParamValue::Float(500.0));
         let audio = listen(&mut client, channel.id).await;
         assert!(
@@ -298,7 +245,8 @@ async fn morse_is_heard_at_the_chosen_pitch() {
             value: ParamValue::Int(1),
         };
         assert!(
-            command(&mut client, bad)
+            client
+                .command(bad)
                 .await
                 .0
                 .unwrap_err()
@@ -311,9 +259,9 @@ async fn morse_is_heard_at_the_chosen_pitch() {
 #[tokio::test(flavor = "multi_thread")]
 async fn opus_carries_the_same_audio_in_a_fraction_of_the_bytes() {
     both(async |transport| {
-        let engine = start_engine(transport);
+        let engine = TestEngine::with_sim(transport);
         let (mut client, _) = engine.connect("listener").await;
-        start_sim(&mut client).await;
+        client.start_sim().await;
         let channel = create_channel(&mut client, 7_200_000.0, "am").await;
 
         let info = subscribe(
@@ -373,7 +321,7 @@ async fn opus_carries_the_same_audio_in_a_fraction_of_the_bytes() {
 #[tokio::test(flavor = "multi_thread")]
 async fn channel_status_follows_the_stream() {
     both(async |transport| {
-        let engine = start_engine(transport);
+        let engine = TestEngine::with_sim(transport);
         let (mut client, _) = engine.connect("listener").await;
 
         // A channel can exist before any receiver does.
@@ -381,8 +329,8 @@ async fn channel_status_follows_the_stream() {
         assert_eq!(channel.status, ChannelStatus::Idle);
         assert_eq!(channel.id, ChannelId(1));
 
-        ok(&mut client, Command::OpenDevice(DeviceArgs::new("sim"))).await;
-        let started = ok(&mut client, Command::StartStream).await;
+        client.ok(Command::OpenDevice(DeviceArgs::new("sim"))).await;
+        let started = client.ok(Command::StartStream).await.channels();
         assert_eq!(started[0].status, ChannelStatus::Active);
 
         // It produces audio from the start of the stream, marked as a new start.
@@ -394,7 +342,7 @@ async fn channel_status_follows_the_stream() {
 
         // Tuning the receiver away leaves the channel outside its passband, and
         // the audio stops.
-        let away = ok(&mut client, Command::SetCenter(14_000_000.0)).await;
+        let away = client.ok(Command::SetCenter(14_000_000.0)).await.channels();
         assert_eq!(away[0].status, ChannelStatus::OutOfBand);
         tokio::time::sleep(Duration::from_millis(300)).await;
         while tokio::time::timeout(Duration::from_millis(1), client.recv())
@@ -409,12 +357,12 @@ async fn channel_status_follows_the_stream() {
         );
 
         // Back in band it resumes, marked as a new start.
-        let back = ok(&mut client, Command::SetCenter(7_100_000.0)).await;
+        let back = client.ok(Command::SetCenter(7_100_000.0)).await.channels();
         assert_eq!(back[0].status, ChannelStatus::Active);
         let resumed = frames(&mut client, 1, 1).await;
         assert_ne!(resumed[0].0.flags & MediaHeader::FLAG_DISCONTINUITY, 0);
 
-        let stopped = ok(&mut client, Command::StopStream).await;
+        let stopped = client.ok(Command::StopStream).await.channels();
         assert_eq!(stopped[0].status, ChannelStatus::Idle);
 
         // A late joiner sees the channel.
@@ -428,7 +376,7 @@ async fn channel_status_follows_the_stream() {
 #[tokio::test(flavor = "multi_thread")]
 async fn bad_channel_requests_are_refused() {
     both(async |transport| {
-        let engine = start_engine(transport);
+        let engine = TestEngine::with_sim(transport);
         let (mut client, _) = engine.connect("listener").await;
 
         let unknown = ChannelConfig {
@@ -436,7 +384,8 @@ async fn bad_channel_requests_are_refused() {
             demod: "hugin.demod.psk".into(),
         };
         assert!(
-            command(&mut client, Command::CreateChannel(unknown))
+            client
+                .command(Command::CreateChannel(unknown))
                 .await
                 .0
                 .unwrap_err()
@@ -446,20 +395,17 @@ async fn bad_channel_requests_are_refused() {
             freq_hz: f64::NAN,
             demod: "hugin.demod.am".into(),
         };
+        assert!(client.command(Command::CreateChannel(nan)).await.0.is_err());
         assert!(
-            command(&mut client, Command::CreateChannel(nan))
+            client
+                .command(Command::RemoveChannel(ChannelId(7)))
                 .await
                 .0
                 .is_err()
         );
         assert!(
-            command(&mut client, Command::RemoveChannel(ChannelId(7)))
-                .await
-                .0
-                .is_err()
-        );
-        assert!(
-            command(&mut client, Command::SetChannelFreq(ChannelId(7), 7e6))
+            client
+                .command(Command::SetChannelFreq(ChannelId(7), 7e6))
                 .await
                 .0
                 .is_err()
@@ -478,7 +424,8 @@ async fn bad_channel_requests_are_refused() {
             demod: "hugin.demod.am".into(),
         };
         assert!(
-            command(&mut client, Command::CreateChannel(ninth))
+            client
+                .command(Command::CreateChannel(ninth))
                 .await
                 .0
                 .unwrap_err()
@@ -491,30 +438,32 @@ async fn bad_channel_requests_are_refused() {
 #[tokio::test(flavor = "multi_thread")]
 async fn choosing_the_mode_it_has_leaves_a_channel_as_it_is() {
     both(async |transport| {
-        let engine = start_engine(transport);
+        let engine = TestEngine::with_sim(transport);
         let (mut client, _) = engine.connect("listener").await;
-        start_sim(&mut client).await;
+        client.start_sim().await;
         let channel = create_channel(&mut client, 7_200_000.0, "am").await;
-        let narrowed = ok(
-            &mut client,
-            Command::SetChannelParam {
+        let narrowed = client
+            .ok(Command::SetChannelParam {
                 channel: channel.id,
                 id: "bandwidth".into(),
                 value: ParamValue::Float(5000.0),
-            },
-        )
-        .await;
+            })
+            .await
+            .channels();
         assert_ne!(narrowed[0].params, channel.params);
 
         // Nothing changes, so nothing is broadcast, and the setting stays.
         let same = Command::SetChannelDemod(channel.id, "hugin.demod.am".into());
-        assert!(ok(&mut client, same).await.is_empty());
+        assert!(client.ok(same).await.channels().is_empty());
         let (_late, welcome) = engine.connect("late").await;
         assert_eq!(welcome.snapshot.channels[0].params, narrowed[0].params);
 
         // Another mode does start afresh.
         let other = Command::SetChannelDemod(channel.id, "hugin.demod.usb".into());
-        assert_eq!(ok(&mut client, other).await[0].demod, "hugin.demod.usb");
+        assert_eq!(
+            client.ok(other).await.channels()[0].demod,
+            "hugin.demod.usb"
+        );
     })
     .await;
 }
@@ -522,18 +471,18 @@ async fn choosing_the_mode_it_has_leaves_a_channel_as_it_is() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_sample_rate_the_receiver_lacks_leaves_the_stream_running() {
     both(async |transport| {
-        let engine = start_engine(transport);
+        let engine = TestEngine::with_sim(transport);
         let (mut client, _) = engine.connect("listener").await;
-        start_sim(&mut client).await;
+        client.start_sim().await;
         let channel = create_channel(&mut client, 7_200_000.0, "am").await;
         subscribe(&mut client, 1, channel.id, AudioCodec::Pcm16)
             .await
             .unwrap();
         frames(&mut client, 1, 3).await;
 
-        let (result, changed) = command(&mut client, Command::SetSampleRate(123_456.0)).await;
+        let (result, changed) = client.command(Command::SetSampleRate(123_456.0)).await;
         assert!(result.unwrap_err().contains("no sample rate"));
-        assert!(changed.is_empty());
+        assert!(changed.channels().is_empty());
         // The audio goes on without a new start.
         let after = frames(&mut client, 1, 5).await;
         for (header, _) in &after {
@@ -541,7 +490,7 @@ async fn a_sample_rate_the_receiver_lacks_leaves_the_stream_running() {
         }
 
         // A rate it has restarts the stream at that rate.
-        ok(&mut client, Command::SetSampleRate(384_000.0)).await;
+        client.ok(Command::SetSampleRate(384_000.0)).await;
         let (_late, welcome) = engine.connect("late").await;
         let device = welcome.snapshot.device.unwrap();
         assert_eq!((device.sample_rate, device.streaming), (384_000.0, true));
@@ -552,9 +501,9 @@ async fn a_sample_rate_the_receiver_lacks_leaves_the_stream_running() {
 #[tokio::test(flavor = "multi_thread")]
 async fn removing_a_channel_ends_its_audio() {
     both(async |transport| {
-        let engine = start_engine(transport);
+        let engine = TestEngine::with_sim(transport);
         let (mut client, _) = engine.connect("listener").await;
-        start_sim(&mut client).await;
+        client.start_sim().await;
         let channel = create_channel(&mut client, 7_200_000.0, "am").await;
         subscribe(&mut client, 1, channel.id, AudioCodec::Pcm16)
             .await
@@ -572,7 +521,7 @@ async fn removing_a_channel_ends_its_audio() {
             if let ServerEvent::Msg(ServerMsg::State {
                 change: StateChange::ChannelRemoved(id),
                 ..
-            }) = next_event(&mut client).await
+            }) = client.next().await
             {
                 assert_eq!(id, channel.id);
                 break;
@@ -614,9 +563,9 @@ async fn change_while_listening(
     demod: &str,
     changes: &[(&str, ParamValue)],
 ) {
-    let engine = start_engine(transport);
+    let engine = TestEngine::with_sim(transport);
     let (mut client, _) = engine.connect("listener").await;
-    start_sim(&mut client).await;
+    client.start_sim().await;
     let channel = create_channel(&mut client, freq_hz, demod).await;
     subscribe(&mut client, 7, channel.id, AudioCodec::Pcm16)
         .await

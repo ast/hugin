@@ -1,25 +1,18 @@
 use crate::ffi;
-use hugin_device::{Capabilities, DeviceError, IqSink, Receiver, SourceEvent};
-use hugin_types::{DeviceArgs, ParamDesc, ParamFlags, ParamKind, ParamValue};
+use crate::hf_gain::HfGain;
+use hugin_device::{
+    Capabilities, DeviceError, IqSink, OpenArgs, Receiver, SourceEvent, nearest_in,
+};
+use hugin_types::{DeviceArgs, ParamDesc, ParamValue};
 use num_complex::Complex32;
 use std::ffi::{c_int, c_void};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::str::FromStr;
 
 const DEFAULT_RATE: u32 = 768_000;
 const DEFAULT_CENTER_HZ: f64 = 7_100_000.0;
 
 /// The HF input and the VHF input.
 const FREQ_RANGES: [(f64, f64); 2] = [(9_000.0, 31_000_000.0), (60_000_000.0, 260_000_000.0)];
-
-/// The attenuator has 6 dB steps.
-const ATT_STEP_DB: i64 = 6;
-const ATT_MAX_DB: i64 = 48;
-
-const AGC: &str = "agc";
-const AGC_THRESHOLD: &str = "agc_threshold";
-const ATTENUATOR: &str = "attenuator";
-const PREAMP: &str = "preamp";
 
 /// What the USB thread's callback needs; owned through a raw pointer by
 /// libairspyhf while streaming.
@@ -70,10 +63,7 @@ pub struct AirspyHfReceiver {
     sample_rates: Vec<f64>,
     sample_rate: u32,
     center_hz: f64,
-    agc: bool,
-    agc_high_threshold: bool,
-    attenuation_db: i64,
-    preamp: bool,
+    gain: HfGain,
     firmware: String,
 }
 
@@ -92,42 +82,15 @@ fn check(code: c_int, what: &str) -> Result<(), DeviceError> {
     }
 }
 
-fn parse<T: FromStr>(key: &str, value: &str) -> Result<T, DeviceError> {
-    value.parse().map_err(|_| DeviceError::InvalidArg {
-        key: key.to_string(),
-        reason: format!("cannot parse '{value}'"),
-    })
-}
-
 impl AirspyHfReceiver {
     /// See `AirspyHfDriver` for the arguments.
     pub fn open(args: &DeviceArgs) -> Result<AirspyHfReceiver, DeviceError> {
-        let (mut serial, mut rate, mut center) = (None, DEFAULT_RATE as f64, DEFAULT_CENTER_HZ);
-        for (key, value) in &args.args {
-            match key.as_str() {
-                "serial" => {
-                    serial = Some(u64::from_str_radix(value, 16).map_err(|_| {
-                        DeviceError::InvalidArg {
-                            key: key.clone(),
-                            reason: format!("'{value}' is not a hexadecimal serial number"),
-                        }
-                    })?)
-                }
-                "rate" => rate = parse(key, value)?,
-                "center" => center = parse(key, value)?,
-                _ => {
-                    return Err(DeviceError::InvalidArg {
-                        key: key.clone(),
-                        reason: "unknown argument".into(),
-                    });
-                }
-            }
-        }
+        let open = OpenArgs::parse(args)?;
 
         let mut device = std::ptr::null_mut();
         // SAFETY: `device` is a valid place for the handle.
         let code = unsafe {
-            match serial {
+            match open.serial {
                 Some(serial) => ffi::airspyhf_open_sn(&mut device, serial),
                 None => ffi::airspyhf_open(&mut device),
             }
@@ -145,17 +108,14 @@ impl AirspyHfReceiver {
             sample_rates: Vec::new(),
             sample_rate: 0,
             center_hz: 0.0,
-            agc: true,
-            agc_high_threshold: false,
-            attenuation_db: 0,
-            preamp: false,
+            gain: HfGain::default(),
             firmware: String::new(),
         };
         // From here on, dropping `receiver` closes the device.
         receiver.sample_rates = receiver.read_sample_rates()?;
         receiver.firmware = receiver.read_firmware();
-        receiver.set_sample_rate(rate)?;
-        receiver.set_center(center)?;
+        receiver.set_sample_rate(open.rate.unwrap_or(DEFAULT_RATE as f64))?;
+        receiver.set_center(open.center.unwrap_or(DEFAULT_CENTER_HZ))?;
         receiver.apply_gain()?;
         Ok(receiver)
     }
@@ -209,50 +169,24 @@ impl AirspyHfReceiver {
         // SAFETY: plain control calls on an open device.
         unsafe {
             check(
-                ffi::airspyhf_set_hf_agc(self.device, self.agc as u8),
+                ffi::airspyhf_set_hf_agc(self.device, self.gain.agc as u8),
                 "set the AGC",
             )?;
             check(
-                ffi::airspyhf_set_hf_agc_threshold(self.device, self.agc_high_threshold as u8),
+                ffi::airspyhf_set_hf_agc_threshold(self.device, self.gain.agc_high_threshold as u8),
                 "set the AGC threshold",
             )?;
             check(
-                ffi::airspyhf_set_hf_att(self.device, (self.attenuation_db / ATT_STEP_DB) as u8),
+                ffi::airspyhf_set_hf_att(self.device, self.gain.attenuator_steps()),
                 "set the attenuator",
             )?;
             check(
-                ffi::airspyhf_set_hf_lna(self.device, self.preamp as u8),
+                ffi::airspyhf_set_hf_lna(self.device, self.gain.preamp as u8),
                 "set the preamplifier",
             )?;
         }
         Ok(())
     }
-}
-
-fn gain_param(
-    id: &str,
-    label: &str,
-    kind: ParamKind,
-    default: ParamValue,
-    unit: Option<&str>,
-) -> ParamDesc {
-    ParamDesc {
-        id: id.into(),
-        label: label.into(),
-        group: Some("gain".into()),
-        kind,
-        default,
-        unit: unit.map(str::to_string),
-        flags: ParamFlags {
-            live: true,
-            ..ParamFlags::default()
-        },
-        role: None,
-    }
-}
-
-fn threshold_name(high: bool) -> &'static str {
-    if high { "high" } else { "low" }
 }
 
 impl Receiver for AirspyHfReceiver {
@@ -261,7 +195,6 @@ impl Receiver for AirspyHfReceiver {
             freq_ranges: FREQ_RANGES.to_vec(),
             sample_rates: self.sample_rates.clone(),
             realtime: true,
-            tunable: true,
         }
     }
 
@@ -296,11 +229,7 @@ impl Receiver for AirspyHfReceiver {
             )));
         }
         // The nearest frequency one of the two inputs covers.
-        let tuned = FREQ_RANGES
-            .iter()
-            .map(|&(lo, hi)| hz.clamp(lo, hi))
-            .min_by(|a, b| (a - hz).abs().total_cmp(&(b - hz).abs()))
-            .expect("there are ranges");
+        let tuned = nearest_in(&FREQ_RANGES, hz).expect("there are ranges");
         // SAFETY: a plain control call on an open device.
         check(
             unsafe { ffi::airspyhf_set_freq_double(self.device, tuned) },
@@ -311,94 +240,19 @@ impl Receiver for AirspyHfReceiver {
     }
 
     fn params(&self) -> Vec<(ParamDesc, ParamValue)> {
-        let thresholds = vec![
-            ("low".to_string(), "Low".to_string()),
-            ("high".to_string(), "High".to_string()),
-        ];
-        vec![
-            (
-                gain_param(AGC, "HF AGC", ParamKind::Bool, ParamValue::Bool(true), None),
-                ParamValue::Bool(self.agc),
-            ),
-            (
-                gain_param(
-                    AGC_THRESHOLD,
-                    "HF AGC threshold",
-                    ParamKind::Enum {
-                        options: thresholds,
-                    },
-                    ParamValue::Str("low".into()),
-                    None,
-                ),
-                ParamValue::Str(threshold_name(self.agc_high_threshold).into()),
-            ),
-            (
-                gain_param(
-                    ATTENUATOR,
-                    "HF attenuator (AGC off)",
-                    ParamKind::Int {
-                        min: 0,
-                        max: ATT_MAX_DB,
-                        step: ATT_STEP_DB,
-                    },
-                    ParamValue::Int(0),
-                    Some("dB"),
-                ),
-                ParamValue::Int(self.attenuation_db),
-            ),
-            (
-                gain_param(
-                    PREAMP,
-                    "HF preamplifier",
-                    ParamKind::Bool,
-                    ParamValue::Bool(false),
-                    None,
-                ),
-                ParamValue::Bool(self.preamp),
-            ),
-        ]
+        self.gain.params()
     }
 
     fn set_param(&mut self, id: &str, value: &ParamValue) -> Result<ParamValue, DeviceError> {
-        let invalid = |reason: &str| DeviceError::InvalidValue {
-            id: id.to_string(),
-            reason: reason.into(),
-        };
-        let set = match id {
-            AGC => {
-                self.agc = value
-                    .as_bool()
-                    .ok_or_else(|| invalid("expected on or off"))?;
-                ParamValue::Bool(self.agc)
-            }
-            AGC_THRESHOLD => {
-                self.agc_high_threshold = match value.as_str() {
-                    Some("low") => false,
-                    Some("high") => true,
-                    _ => return Err(invalid("expected 'low' or 'high'")),
-                };
-                ParamValue::Str(threshold_name(self.agc_high_threshold).into())
-            }
-            ATTENUATOR => {
-                let db = value
-                    .as_float()
-                    .filter(|db| db.is_finite())
-                    .ok_or_else(|| invalid("expected a number"))?;
-                let steps = (db / ATT_STEP_DB as f64)
-                    .round()
-                    .clamp(0.0, (ATT_MAX_DB / ATT_STEP_DB) as f64);
-                self.attenuation_db = steps as i64 * ATT_STEP_DB;
-                ParamValue::Int(self.attenuation_db)
-            }
-            PREAMP => {
-                self.preamp = value
-                    .as_bool()
-                    .ok_or_else(|| invalid("expected on or off"))?;
-                ParamValue::Bool(self.preamp)
-            }
-            _ => return Err(DeviceError::UnknownParam(id.to_string())),
-        };
-        self.apply_gain()?;
+        // The device is only sent what was taken whole, and a setting it
+        // refuses is not kept.
+        let mut gain = self.gain;
+        let set = gain.set(id, value)?;
+        let before = std::mem::replace(&mut self.gain, gain);
+        if let Err(err) = self.apply_gain() {
+            self.gain = before;
+            return Err(err);
+        }
         Ok(set)
     }
 

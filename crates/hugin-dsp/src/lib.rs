@@ -11,8 +11,6 @@ pub mod resampler;
 pub mod sample;
 pub mod spectrum;
 pub mod stage;
-#[cfg(test)]
-mod testutil;
 
 pub use agc::Agc;
 pub use complex_fir::ComplexFir;

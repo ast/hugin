@@ -3,14 +3,20 @@
 // Shared by test programs that each use a part of it.
 #![allow(dead_code)]
 
+#[path = "test_client.rs"]
+mod test_client;
+
 use hugin_client::{Client, NetConfig};
+use hugin_dev_sim::SimDriver;
 use hugin_device::Driver;
 use hugin_engine::{Engine, bind_unix, serve_quic, serve_unix};
 use hugin_net::{Admission, AuthorizedKeys, Identity, PublicKey, QuicListener};
-use hugin_proto::Endpoint;
-use std::path::PathBuf;
+use hugin_proto::{Command, Endpoint};
+use hugin_types::DeviceArgs;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tempfile::TempDir;
+pub use test_client::TestClient;
 
 /// How a test's clients reach its engine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,6 +40,12 @@ impl TestEngine {
     /// An engine that lets anyone in.
     pub fn start(transport: Transport, drivers: Vec<Box<dyn Driver>>) -> TestEngine {
         Self::start_with(transport, drivers, false)
+    }
+
+    /// An engine that lets anyone in and has the simulated receiver to
+    /// open.
+    pub fn with_sim(transport: Transport) -> TestEngine {
+        Self::start(transport, vec![Box::new(SimDriver)])
     }
 
     /// An engine on the network that lets in the keys in its file of
@@ -66,17 +78,10 @@ impl TestEngine {
                 Endpoint::Quic(addr.to_string())
             }
         };
-        // Clients of a test have a key and a memory of their own, not
-        // those of whoever runs the tests.
-        let net = NetConfig {
-            identity: dir.path().join("client").join("identity.key"),
-            known_engines: dir.path().join("client").join("known_engines"),
-            accept_new: true,
-        };
         TestEngine {
             endpoint,
             engine,
-            net,
+            net: net_config(&dir.path().join("client")),
             authorized_keys,
             _dir: dir,
         }
@@ -84,7 +89,7 @@ impl TestEngine {
 
     /// The key the test's clients show, made if there is none yet.
     pub fn client_key(&self) -> PublicKey {
-        Identity::load_or_create(&self.net.identity)
+        Identity::load_or_create(self.net.identity.as_deref().unwrap())
             .unwrap()
             .public_key()
     }
@@ -100,10 +105,34 @@ impl TestEngine {
         std::fs::rename(&draft, &self.authorized_keys).unwrap();
     }
 
-    pub async fn connect(&self, name: &str) -> (Client, hugin_proto::Welcome) {
-        Client::connect_with(&self.endpoint, name, &self.net)
+    /// Opens the simulated receiver and starts it, as the machine's own.
+    pub async fn start_sim(&self) {
+        self.command(Command::OpenDevice(DeviceArgs::new("sim")))
+            .await;
+        self.command(Command::StartStream).await;
+    }
+
+    /// A command of the machine's own, which must be carried out.
+    pub async fn command(&self, cmd: Command) {
+        let handle = self.engine.handle();
+        handle.command(cmd).await.unwrap().unwrap();
+    }
+
+    pub async fn connect(&self, name: &str) -> (TestClient, hugin_proto::Welcome) {
+        let (client, welcome) = Client::connect_with(&self.endpoint, name, &self.net)
             .await
-            .unwrap()
+            .unwrap();
+        (TestClient(client), welcome)
+    }
+}
+
+/// A key and a memory of engines of a test's own in `dir`, not those of
+/// whoever runs the tests. Engines are taken on trust.
+pub fn net_config(dir: &Path) -> NetConfig {
+    NetConfig {
+        identity: Some(dir.join("identity.key")),
+        known_engines: Some(dir.join("known_engines")),
+        accept_new: true,
     }
 }
 

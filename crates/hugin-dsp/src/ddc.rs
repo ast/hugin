@@ -203,7 +203,7 @@ impl Stage<Complex32, Complex32> for Ddc {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testutil::{tone_amplitude, tones};
+    use hugin_testsig::{db, tone_amplitude, tones};
 
     const OUT_RATE: f64 = 12_000.0;
     const MEASURED: usize = 2048;
@@ -265,10 +265,6 @@ mod tests {
         }
         assert!(out.len() >= settle + MEASURED, "only {} outputs", out.len());
         out[out.len() - MEASURED..].to_vec()
-    }
-
-    fn db(amplitude: f64) -> f64 {
-        20.0 * amplitude.max(1e-12).log10()
     }
 
     #[test]

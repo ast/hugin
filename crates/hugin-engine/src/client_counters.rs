@@ -2,11 +2,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 /// What a client has missed by not keeping up, counted by its connection
 /// and read by the controller.
-///
-/// A connection counts when it next gets to look, so a client that has
-/// stopped reading altogether shows nothing until it reads again.
 #[derive(Debug, Default)]
 pub struct ClientCounters {
+    /// Rows of the engine's spectrum that a subscription was not sent,
+    /// summed over the client's subscriptions: what its `Gap`s add up to.
     spectrum_rows_missed: AtomicU64,
     audio_packets_missed: AtomicU64,
 }

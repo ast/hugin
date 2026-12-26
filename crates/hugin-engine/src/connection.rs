@@ -1,88 +1,22 @@
-use crate::audio_sub::AudioSub;
-use crate::spectrum_sub::SpectrumSub;
-use crate::{ClientCounters, ConnError, EngineGone, EngineHandle};
+use crate::leave_guard::LeaveGuard;
+use crate::subscriptions::Subscriptions;
+use crate::{ConnError, EngineGone, EngineHandle};
 use hugin_net::{FrameReader, Grant, HANDSHAKE_TIMEOUT, Lanes, ServerConn};
-use hugin_proto::{ClientMsg, Frame, Hello, ServerHello, ServerMsg, StreamSpec, SubInfo, Welcome};
-use hugin_types::ClientId;
-use std::collections::HashMap;
-use std::sync::Arc;
+use hugin_proto::{ClientMsg, Frame, Hello, ServerHello, ServerMsg, Welcome};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::mpsc;
 use tokio::sync::mpsc::error::TrySendError;
 use tokio::time::timeout;
-
-/// Subscriptions one client may hold.
-const MAX_SUBSCRIPTIONS: usize = 32;
 
 /// Answers from the controller that may wait for the connection's loop.
 /// The loop passes on no more questions than this at a time, so the
 /// queue is never full and no answer is lost.
 pub const DIRECT_QUEUE: usize = 64;
 
-/// Tells the controller that the client is gone, however the connection ends.
-struct LeaveGuard {
-    engine: EngineHandle,
-    client: ClientId,
-}
-
-impl Drop for LeaveGuard {
-    fn drop(&mut self) {
-        self.engine.leave(self.client);
-    }
-}
-
-/// A client's subscriptions, by the id the client chose.
-#[derive(Default)]
-struct Subscriptions {
-    spectrum: HashMap<u32, SpectrumSub>,
-    audio: HashMap<u32, AudioSub>,
-}
-
-impl Subscriptions {
-    fn remove(&mut self, sub: u32) {
-        self.spectrum.remove(&sub);
-        self.audio.remove(&sub);
-    }
-
-    /// Creates or replaces a subscription.
-    async fn set(
-        &mut self,
-        sub: u32,
-        spec: &StreamSpec,
-        engine: &EngineHandle,
-        media: &mpsc::Sender<Frame>,
-        counters: &Arc<ClientCounters>,
-    ) -> Result<Result<SubInfo, String>, EngineGone> {
-        let known = self.spectrum.contains_key(&sub) || self.audio.contains_key(&sub);
-        if !known && self.spectrum.len() + self.audio.len() >= MAX_SUBSCRIPTIONS {
-            return Ok(Err(format!("at most {MAX_SUBSCRIPTIONS} subscriptions")));
-        }
-        Ok(match spec {
-            StreamSpec::Spectrum { .. } => SpectrumSub::new(spec).map(|(new, info)| {
-                self.remove(sub);
-                self.spectrum.insert(sub, new);
-                info
-            }),
-            StreamSpec::Audio { channel, codec } => match engine.audio(*channel).await? {
-                None => Err(format!("there is no channel {channel}")),
-                Some(packets) => {
-                    AudioSub::start(sub, *codec, packets, media.clone(), Arc::clone(counters)).map(
-                        |(new, info)| {
-                            self.remove(sub);
-                            self.audio.insert(sub, new);
-                            info
-                        },
-                    )
-                }
-            },
-        })
-    }
-}
-
 /// Puts a control message in its lane. The lane is never waited for: a
 /// client that many messages behind is not coming back by itself, and is
 /// better off connecting anew and taking a fresh snapshot.
-fn control<T: serde::Serialize>(lanes: &Lanes, msg: &T) -> Result<(), ConnError> {
+pub(crate) fn control<T: serde::Serialize>(lanes: &Lanes, msg: &T) -> Result<(), ConnError> {
     match lanes.control.try_send(Frame::control(msg)?) {
         Ok(()) => Ok(()),
         Err(TrySendError::Full(_)) => Err(ConnError::ControlBacklog),
@@ -92,9 +26,11 @@ fn control<T: serde::Serialize>(lanes: &Lanes, msg: &T) -> Result<(), ConnError>
 
 /// Serves one client until it disconnects or an error ends the connection.
 ///
-/// The loop only moves messages between queues. What is sent waits in the
-/// connection's lanes, each written by a task of its own, so a client that
-/// is slow to read holds up neither its own pings nor anybody else.
+/// The loop waits for no socket. What is sent waits in the connection's
+/// lanes, each written by a task of its own, so a client that is slow to
+/// read holds up neither its own pings nor anybody else. The loop does
+/// reduce each spectrum row to the client's columns itself
+/// (`Subscriptions::on_row`).
 ///
 /// `admitted` is what the client may do here, or else why it is not let
 /// in: that is its answer to `Hello`, and the end of the connection.
@@ -145,8 +81,6 @@ async fn serve(
     let mut rows = joined.rows;
     let counters = joined.counters;
     let mut subs = Subscriptions::default();
-    // Rows a subscription has missed that its client has not been told of.
-    let mut untold: HashMap<u32, u64> = HashMap::new();
 
     let welcome = ServerHello::Welcome(Box::new(Welcome {
         client_id: client,
@@ -158,9 +92,8 @@ async fn serve(
     }));
     control(&lanes, &welcome)?;
 
-    // Questions passed to the controller that it has not answered yet.
-    // No more are read than its answers have room for, so that none is
-    // lost: a client that asks faster than it is answered waits.
+    // Questions passed to the controller that it has not answered yet,
+    // never more than `DIRECT_QUEUE`.
     let mut unanswered = 0usize;
 
     loop {
@@ -190,61 +123,26 @@ async fn serve(
                 match frame?.decode_control::<ClientMsg>()? {
                     ClientMsg::Ping(value) => control(&lanes, &ServerMsg::Pong(value))?,
                     ClientMsg::Subscribe { sub, spec } | ClientMsg::UpdateSub { sub, spec } => {
-                        let result = subs.set(sub, &spec, &engine, &lanes.audio, &counters).await?;
+                        let result = subs.set(sub, &spec, &engine, &lanes, &counters).await?;
                         control(&lanes, &ServerMsg::SubResult { sub, result })?;
                     }
-                    ClientMsg::Unsubscribe { sub } => {
-                        subs.remove(sub);
-                        untold.remove(&sub);
-                    }
+                    ClientMsg::Unsubscribe { sub } => subs.remove(sub),
                     // Each of these is answered once by the controller.
-                    msg @ (ClientMsg::Cmd { .. } | ClientMsg::Stats { .. }) => {
+                    ClientMsg::Cmd { req, cmd } => {
                         unanswered += 1;
-                        engine.client_msg(client, msg)?;
+                        engine.cmd(client, req, cmd)?;
+                    }
+                    ClientMsg::Stats { req } => {
+                        unanswered += 1;
+                        engine.stats(client, req)?;
                     }
                 }
             }
             row = rows.recv() => match row {
-                Ok(row) => {
-                    for (&sub, spectrum) in &mut subs.spectrum {
-                        let Some(frame) = spectrum.on_row(sub, &row) else { continue };
-                        // Told of what it missed before the row that
-                        // follows the hole.
-                        if let Some(&missed) = untold.get(&sub)
-                            && lanes.spectrum.capacity() > 0
-                        {
-                            control(&lanes, &gap(sub, missed))?;
-                            untold.remove(&sub);
-                        }
-                        match lanes.spectrum.try_send(frame) {
-                            Ok(()) => {}
-                            // The client is not taking rows as fast as
-                            // they come: this one is skipped.
-                            Err(TrySendError::Full(_)) => {
-                                counters.add_spectrum_rows(1);
-                                *untold.entry(sub).or_default() += 1;
-                            }
-                            Err(TrySendError::Closed(_)) => return Err(ConnError::Closed),
-                        }
-                    }
-                }
-                // Skipped rows only cost this client some waterfall lines;
-                // it is told, and they are counted.
-                Err(RecvError::Lagged(missed)) => {
-                    counters.add_spectrum_rows(missed);
-                    for &sub in subs.spectrum.keys() {
-                        control(&lanes, &gap(sub, missed))?;
-                    }
-                }
+                Ok(row) => subs.on_row(&row, &lanes, &counters)?,
+                Err(RecvError::Lagged(missed)) => subs.on_rows_lost(missed, &lanes, &counters)?,
                 Err(RecvError::Closed) => return Err(EngineGone.into()),
             },
         }
-    }
-}
-
-fn gap(sub: u32, missed: u64) -> ServerMsg {
-    ServerMsg::Gap {
-        sub,
-        missed: missed.min(u32::MAX as u64) as u32,
     }
 }

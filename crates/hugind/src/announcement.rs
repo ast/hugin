@@ -6,9 +6,6 @@ use mdns_sd::{ServiceDaemon, ServiceInfo};
 /// The engine made known on the local network by mDNS, so that clients can
 /// find it without being told its address. Dropping it withdraws the
 /// announcement.
-///
-/// What is announced is a port that for now takes commands from anyone
-/// who can reach it, so this is only done when asked for.
 pub struct Announcement {
     daemon: ServiceDaemon,
     fullnames: Vec<String>,

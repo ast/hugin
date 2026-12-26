@@ -66,7 +66,6 @@ impl JitterBuffer {
         }
     }
 
-    /// Adds audio that arrived from the network.
     /// Sets how much is kept in hand before playing, in milliseconds,
     /// within `JitterMeter::CUSHION_MS`. What is queued is not touched:
     /// playback drifts to the new delay as it corrects any other.
@@ -82,6 +81,7 @@ impl JitterBuffer {
         (self.target as f32 * 1000.0 / self.sample_rate).round() as u32
     }
 
+    /// Adds audio that arrived from the network.
     pub fn push(&mut self, samples: &[f32]) {
         self.queue.extend(samples);
         if self.queue.len() > self.limit {

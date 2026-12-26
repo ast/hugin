@@ -107,7 +107,7 @@ impl SwpcCache {
                 .map_err(|err| format!("{url}: {err}"))?;
             texts.push(text);
         }
-        // Only what makes sense is kept, and all three or none.
+        // Nothing is kept unless all three make sense together.
         let weather = parse(&texts[0], &texts[1], &texts[2])
             .map_err(|reason| format!("{}: {reason}", self.base_url))?;
         let write = || -> std::io::Result<()> {

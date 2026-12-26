@@ -33,6 +33,16 @@ impl View {
         (freq_hz - self.f_lo()) / self.span_hz
     }
 
+    /// The frequency a pointer at `x` of `width` pixels points at: rounded to
+    /// the finest step a pixel can tell apart, so that pointing at a signal
+    /// gives a round number.
+    pub fn pointed_at(&self, x: f64, width: f64) -> f64 {
+        let step = 10f64
+            .powf((self.span_hz / width).log10().floor())
+            .clamp(1.0, 1000.0);
+        (self.freq_at(x / width) / step).round() * step
+    }
+
     /// Changes the span by `factor` (below one zooms in), keeping the
     /// frequency under position `x` where it is.
     pub fn zoom(&mut self, x: f64, factor: f64, max_span_hz: f64) {
@@ -89,5 +99,19 @@ mod tests {
         assert_eq!(view.center_hz, 7_080_000.0);
         view.pan(-0.1);
         assert_eq!(view.center_hz, 7_100_000.0);
+    }
+
+    #[test]
+    fn pointing_gives_round_frequencies() {
+        // 768 kHz across 1000 pixels: a pixel is 768 Hz, so hundreds.
+        let wide = View::new(7_100_000.0, 768_000.0);
+        assert_eq!(wide.pointed_at(500.0, 1000.0), 7_100_000.0);
+        assert_eq!(wide.pointed_at(630.0, 1000.0), 7_199_800.0);
+        // 20 kHz across 1000 pixels: tens.
+        let near = View::new(7_100_000.0, 20_000.0);
+        assert_eq!(near.pointed_at(617.3, 1000.0), 7_102_350.0);
+        // Never coarser than a kilohertz, nor finer than a hertz.
+        let whole = View::new(100e6, 20e6);
+        assert_eq!(whole.pointed_at(1.0, 1000.0) % 1000.0, 0.0);
     }
 }

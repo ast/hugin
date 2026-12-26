@@ -20,6 +20,8 @@ mod jitter_buffer;
 mod jitter_meter;
 mod net_config;
 mod pcm;
+#[cfg(feature = "playback")]
+mod player;
 mod reconnect;
 #[cfg(any(feature = "playback", test))]
 mod sample_ring;
@@ -36,19 +38,21 @@ pub use audio_sink::AudioSink;
 pub use audio_timeline::AudioTimeline;
 pub use backoff::Backoff;
 pub use client::Client;
-// What a client's users meet of the network crate, so that they need
-// not depend on it themselves.
 pub use client_error::ClientError;
 #[cfg(feature = "discovery")]
 pub use discovery::{Discovery, DiscoveryEvent, discover, resolve};
 pub use discovery_error::DiscoveryError;
 pub use engine_ref::EngineRef;
 pub use found_engine::{FoundEngine, pick};
+// What a client's users meet of the network crate, so that they need
+// not depend on it themselves.
 pub use hugin_net::{Fingerprint, KnownEngines, LinkStats, PublicKey};
 pub use jitter_buffer::JitterBuffer;
 pub use jitter_meter::JitterMeter;
 pub use net_config::NetConfig;
 pub use pcm::{SAMPLE_RATE, decode_pcm16, write_wav};
+#[cfg(feature = "playback")]
+pub use player::Player;
 pub use reconnect::Reconnect;
 pub use server_event::ServerEvent;
 pub use unknown_engine::UnknownEngine;

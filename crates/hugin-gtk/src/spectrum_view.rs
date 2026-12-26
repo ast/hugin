@@ -16,12 +16,15 @@ mod imp;
 mod marker;
 mod paint;
 mod pointer_overlay;
+mod press;
 mod renderer;
+mod row_level;
 mod scales;
 mod spectrum_request;
 mod time_overlay;
 mod view;
 mod view_action;
+mod zone;
 
 pub use edge::Edge;
 pub use marker::Marker;

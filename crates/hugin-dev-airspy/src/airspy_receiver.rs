@@ -1,11 +1,10 @@
 use crate::ffi;
 use crate::{Gain, GainCall};
-use hugin_device::{Capabilities, DeviceError, IqSink, Receiver, SourceEvent};
+use hugin_device::{Capabilities, DeviceError, IqSink, OpenArgs, Receiver, SourceEvent};
 use hugin_types::{DeviceArgs, ParamDesc, ParamFlags, ParamKind, ParamValue};
 use num_complex::Complex32;
 use std::ffi::{c_int, c_void};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::str::FromStr;
 
 const DEFAULT_RATE: f64 = 2_500_000.0;
 /// 7.1 MHz behind a converter with a 125 MHz oscillator.
@@ -91,13 +90,6 @@ fn check(code: c_int, what: &str) -> Result<(), DeviceError> {
     }
 }
 
-fn parse<T: FromStr>(key: &str, value: &str) -> Result<T, DeviceError> {
-    value.parse().map_err(|_| DeviceError::InvalidArg {
-        key: key.to_string(),
-        reason: format!("cannot parse '{value}'"),
-    })
-}
-
 /// The rate a device is opened with when none is asked for: the usual one
 /// if it has it (an R2), else its lowest (a Mini has 3 and 6 MS/s).
 fn default_rate(rates: &[f64]) -> f64 {
@@ -128,32 +120,12 @@ fn advanced(id: &str, label: &str, live: bool) -> ParamDesc {
 impl AirspyReceiver {
     /// See `AirspyDriver` for the arguments.
     pub fn open(args: &DeviceArgs) -> Result<AirspyReceiver, DeviceError> {
-        let (mut serial, mut rate, mut center) = (None, None, DEFAULT_CENTER_HZ);
-        for (key, value) in &args.args {
-            match key.as_str() {
-                "serial" => {
-                    serial = Some(u64::from_str_radix(value, 16).map_err(|_| {
-                        DeviceError::InvalidArg {
-                            key: key.clone(),
-                            reason: format!("'{value}' is not a hexadecimal serial number"),
-                        }
-                    })?)
-                }
-                "rate" => rate = Some(parse::<f64>(key, value)?),
-                "center" => center = parse(key, value)?,
-                _ => {
-                    return Err(DeviceError::InvalidArg {
-                        key: key.clone(),
-                        reason: "unknown argument".into(),
-                    });
-                }
-            }
-        }
+        let open = OpenArgs::parse(args)?;
 
         let mut device = std::ptr::null_mut();
         // SAFETY: `device` is a valid place for the handle.
         let code = unsafe {
-            match serial {
+            match open.serial {
                 Some(serial) => ffi::airspy_open_sn(&mut device, serial),
                 None => ffi::airspy_open(&mut device),
             }
@@ -185,8 +157,11 @@ impl AirspyReceiver {
             unsafe { ffi::airspy_set_sample_type(receiver.device, ffi::SAMPLE_FLOAT32_IQ) },
             "ask for complex float samples",
         )?;
-        receiver.set_sample_rate(rate.unwrap_or_else(|| default_rate(&receiver.sample_rates)))?;
-        receiver.set_center(center)?;
+        receiver.set_sample_rate(
+            open.rate
+                .unwrap_or_else(|| default_rate(&receiver.sample_rates)),
+        )?;
+        receiver.set_center(open.center.unwrap_or(DEFAULT_CENTER_HZ))?;
         receiver.apply_gain()?;
         // A device left with the bias tee on by another program would put
         // DC on the antenna socket unasked, and one left packing would
@@ -289,7 +264,6 @@ impl Receiver for AirspyReceiver {
             freq_ranges: vec![FREQ_RANGE],
             sample_rates: self.sample_rates.clone(),
             realtime: true,
-            tunable: true,
         }
     }
 

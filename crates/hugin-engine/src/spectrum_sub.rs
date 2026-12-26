@@ -24,7 +24,11 @@ pub(crate) struct SpectrumSub {
     /// Start of the rows accumulated so far.
     t_start: Option<StreamTime>,
     accumulated_us: u64,
+    /// Rows accumulated so far.
+    rows: u64,
     discontinuity: bool,
+    /// Rows skipped for the client that it has not been told of.
+    untold: u64,
 }
 
 impl SpectrumSub {
@@ -71,18 +75,33 @@ impl SpectrumSub {
             interval_us: 990_000 / max_fps as u64,
             t_start: None,
             accumulated_us: 0,
+            rows: 0,
             discontinuity: false,
+            untold: 0,
         };
         Ok((sub, SubInfo::Spectrum { f_lo, f_hi, bins }))
     }
 
-    /// Accumulates a row. Returns a frame to send once enough signal time
-    /// has been gathered for the subscription's frame rate.
-    pub(crate) fn on_row(&mut self, sub: u32, row: &SpectrumRow) -> Option<Frame> {
+    /// Notes rows the client did not get, to be told of before the next
+    /// frame that gets through.
+    pub(crate) fn skipped(&mut self, rows: u64) {
+        self.untold += rows;
+    }
+
+    /// The rows skipped since this was last asked, if any.
+    pub(crate) fn take_untold(&mut self) -> Option<u64> {
+        Some(std::mem::take(&mut self.untold)).filter(|&rows| rows > 0)
+    }
+
+    /// Accumulates a row. Once enough signal time has been gathered for
+    /// the subscription's frame rate, returns a frame to send and the
+    /// number of rows it was made from.
+    pub(crate) fn on_row(&mut self, sub: u32, row: &SpectrumRow) -> Option<(Frame, u64)> {
         self.viewport
             .add(row.center_hz, row.sample_rate, &row.power);
         self.t_start.get_or_insert(row.t);
         self.accumulated_us += row.dur_us as u64;
+        self.rows += 1;
         self.discontinuity |= row.discontinuity;
         if self.accumulated_us < self.interval_us {
             return None;
@@ -123,6 +142,9 @@ impl SpectrumSub {
         self.viewport.reset();
         self.accumulated_us = 0;
         self.discontinuity = false;
-        Some(Frame::Media(header, payload))
+        Some((
+            Frame::Media(header, payload),
+            std::mem::take(&mut self.rows),
+        ))
     }
 }

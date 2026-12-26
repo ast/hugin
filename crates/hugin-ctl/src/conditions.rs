@@ -1,14 +1,14 @@
 //! `hugin-ctl conditions`: the sun, the space weather and what they
 //! suggest of the bands, at the receiver.
 
-use hugin_bandplan::{Plan, UtcTime, cache_dir, config_dir};
+use hugin_bandplan::{UtcTime, cache_dir};
 use hugin_data::SwpcCache;
 use hugin_prop::Report;
 use hugin_types::Location;
 
 pub fn run(place: Location, region: u8) {
     let now = UtcTime::now();
-    let (plan, _) = Plan::load(region, &config_dir(), &cache_dir(), now);
+    let plan = crate::bandplan::load(region, now);
     let report = Report::new(place, SwpcCache::new(&cache_dir()).load(), &plan, now);
     println!("place:    {place}");
     println!("sun:      {}", report.sun_line());

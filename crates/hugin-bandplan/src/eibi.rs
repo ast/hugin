@@ -14,7 +14,7 @@ const BASE_URL: &str = "http://www.eibispace.de/dx";
 /// The season a moment is in, as EiBi names it: `a26` from the last
 /// Sunday of March 2026, `b26` from the last Sunday of October 2026 until
 /// the last Sunday of March 2027.
-pub fn season(now: UtcTime) -> String {
+fn season(now: UtcTime) -> String {
     let (year, _, _) = now.date();
     // The last Sunday of a month with 31 days.
     let last_sunday = |year: i32, month: u8| {

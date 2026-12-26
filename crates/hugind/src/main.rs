@@ -1,18 +1,21 @@
 //! The Hugin engine daemon.
 
 mod announcement;
+mod door;
+mod listeners;
 
 use announcement::Announcement;
 use anyhow::{Context, Result, anyhow};
 use clap::Parser;
+use door::Door;
 use hugin_dev_sim::SimDriver;
 use hugin_device::Driver;
-use hugin_engine::{Engine, bind_unix, serve_quic, serve_unix};
-use hugin_net::{Admission, AuthorizedKeys, Identity, QuicListener};
+use hugin_engine::Engine;
+use hugin_net::Identity;
 use hugin_proto::{Command, Endpoint};
 use hugin_types::{DeviceArgs, Location};
+use listeners::Listeners;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::time::Duration;
 use tokio::signal::unix::{SignalKind, signal};
 use tracing::{info, warn};
@@ -83,7 +86,9 @@ fn main() -> Result<()> {
         .with_writer(std::io::stderr)
         .init();
 
-    // The runtime only moves bytes; DSP runs on the engine's own threads.
+    // The runtime moves bytes and does each client's own share: reducing
+    // spectrum rows to its columns and encoding its audio. The wideband
+    // DSP runs on the engine's own threads.
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .thread_name("hugin-net")
@@ -99,106 +104,57 @@ async fn run(args: Args) -> Result<()> {
     } else {
         args.listen
     };
-
     let engine = Engine::start(drivers(), hugin_plugins::registry());
-    let mut socket_files: Vec<PathBuf> = Vec::new();
-    let mut quic_ports: Vec<u16> = Vec::new();
-    let mut quic_closers = Vec::new();
-    // Who this engine is to clients on other machines. Made when first
-    // needed, and then kept: clients remember it.
-    let mut identity: Option<Identity> = None;
-    let mut reachable_from_outside = false;
-    // Whom the network listeners let in. Read when first needed.
-    let mut admission: Option<Arc<Admission>> = None;
-    for endpoint in &endpoints {
-        match endpoint {
-            Endpoint::Unix(path) => {
-                let listener =
-                    bind_unix(path).with_context(|| format!("could not listen on {endpoint}"))?;
-                socket_files.push(path.clone());
-                tokio::spawn(serve_unix(listener, engine.handle()));
-            }
-            Endpoint::Quic(addr) => {
-                let identity = match &identity {
-                    Some(identity) => identity,
-                    None => {
-                        let path = identity_path();
-                        let loaded = Identity::load_or_create(&path)?;
-                        info!(
-                            key = %loaded.public_key().fingerprint(),
-                            file = %path.display(),
-                            "this engine's key"
-                        );
-                        identity.insert(loaded)
-                    }
-                };
-                let bind = tokio::net::lookup_host(addr.as_str())
-                    .await
-                    .with_context(|| format!("could not listen on {endpoint}"))?
-                    .next()
-                    .with_context(|| format!("{endpoint} is no address of this machine"))?;
-                let listener = QuicListener::bind(bind, identity)?;
-                let local = listener.local_addr();
-                quic_ports.push(local.port());
-                quic_closers.push(listener.closer());
-                reachable_from_outside |= !local.ip().is_loopback();
-                let admission = match &admission {
-                    Some(admission) => admission,
-                    None if args.allow_anyone => {
-                        warn!("--allow-anyone: whoever reaches the port controls this engine");
-                        admission.insert(Arc::new(Admission::Anyone))
-                    }
-                    None => {
-                        let path = args
-                            .authorized_keys
-                            .clone()
-                            .or_else(AuthorizedKeys::default_path)
-                            .context(
-                                "no home directory to look for authorized_keys in: \
-                                 say who is let in with --authorized-keys FILE",
-                            )?;
-                        let keys = AuthorizedKeys::load(&path)?;
-                        info!(file = %path.display(), "clients are let in by the keys in this file");
-                        admission.insert(Arc::new(Admission::Listed(keys)))
-                    }
-                };
-                tokio::spawn(serve_quic(listener, engine.handle(), Arc::clone(admission)));
-            }
-        }
-        info!(%endpoint, "listening");
-    }
-
+    let door = Door {
+        allow_anyone: args.allow_anyone,
+        authorized_keys: args.authorized_keys,
+    };
+    let listeners = Listeners::open(&endpoints, &door, &engine).await?;
     // Held until shutdown; dropping it withdraws the announcement.
     let _announcement = match args.announce {
+        Some(name) => Some(announce(name, &listeners)?),
         None => None,
-        Some(_) if quic_ports.is_empty() => {
-            return Err(anyhow!(
-                "--announce needs a QUIC listener: add --listen quic:0.0.0.0:7373"
-            ));
-        }
-        Some(name) => {
-            let name = name.unwrap_or_else(announcement::hostname);
-            let key = identity.as_ref().map(Identity::public_key);
-            let announcement = Announcement::start(&name, &quic_ports, key)?;
-            info!(name, ports = ?quic_ports, "announced by mDNS");
-            if !reachable_from_outside {
-                warn!("announced, but only listening on this machine: others will not get through");
-            }
-            Some(announcement)
-        }
     };
+    set_up(&engine, args.location, args.device).await?;
 
-    if let Some(location) = args.location {
-        engine
-            .handle()
+    let stopped = until_stopped(&engine).await;
+    info!("shutting down");
+    listeners.close().await;
+    stopped
+}
+
+/// Announces the engine by mDNS, under `name` or else the machine's.
+fn announce(name: Option<String>, listeners: &Listeners) -> Result<Announcement> {
+    if listeners.quic_ports.is_empty() {
+        return Err(anyhow!(
+            "--announce needs a QUIC listener: add --listen quic:0.0.0.0:7373"
+        ));
+    }
+    let name = name.unwrap_or_else(announcement::hostname);
+    let key = listeners.identity.as_ref().map(Identity::public_key);
+    let announcement = Announcement::start(&name, &listeners.quic_ports, key)?;
+    info!(name, ports = ?listeners.quic_ports, "announced by mDNS");
+    if !listeners.reachable_from_outside {
+        warn!("announced, but only listening on this machine: others will not get through");
+    }
+    Ok(announcement)
+}
+
+/// Gives the engine what the command line asked for: a place, a receiver.
+async fn set_up(
+    engine: &Engine,
+    location: Option<Location>,
+    device: Option<DeviceArgs>,
+) -> Result<()> {
+    let handle = engine.handle();
+    if let Some(location) = location {
+        handle
             .command(Command::SetLocation(Some(location)))
             .await?
             .map_err(|reason| anyhow!("could not set the location: {reason}"))?;
         info!(%location, "receiver location set");
     }
-
-    if let Some(device) = args.device {
-        let handle = engine.handle();
+    if let Some(device) = device {
         for cmd in [Command::OpenDevice(device.clone()), Command::StartStream] {
             handle
                 .command(cmd)
@@ -207,42 +163,21 @@ async fn run(args: Args) -> Result<()> {
         }
         info!(%device, "device started");
     }
+    Ok(())
+}
 
+/// Waits to be told to stop, or for the engine to fail.
+async fn until_stopped(engine: &Engine) -> Result<()> {
     let mut terminate = signal(SignalKind::terminate())?;
-    let mut failed = false;
     tokio::select! {
-        result = tokio::signal::ctrl_c() => result?,
-        _ = terminate.recv() => {}
+        result = tokio::signal::ctrl_c() => Ok(result?),
+        _ = terminate.recv() => Ok(()),
         // Without its controller the engine serves nobody: better gone,
         // and started again by whatever looks after it.
         _ = async {
             while engine.is_running() {
                 tokio::time::sleep(Duration::from_secs(1)).await;
             }
-        } => failed = true,
+        } => Err(anyhow!("the engine's controller thread failed")),
     }
-    info!("shutting down");
-    // Clients on other machines are told, so that they know at once and
-    // can begin to look for the engine again.
-    for closer in &quic_closers {
-        closer.close("the engine is shutting down").await;
-    }
-
-    for path in socket_files {
-        let _ = std::fs::remove_file(path);
-    }
-    if failed {
-        return Err(anyhow!("the engine's controller thread failed"));
-    }
-    Ok(())
-}
-
-/// Where the engine's key is kept: the service's state directory when
-/// systemd gives one, else the user's own.
-fn identity_path() -> PathBuf {
-    std::env::var_os("STATE_DIRECTORY")
-        .map(PathBuf::from)
-        .filter(|dir| dir.is_absolute())
-        .map(|dir| dir.join("identity.key"))
-        .unwrap_or_else(Identity::default_path)
 }

@@ -3,76 +3,38 @@
 #[path = "support/test_engine.rs"]
 mod test_engine;
 
-use hugin_client::{Client, ServerEvent};
-use hugin_dev_sim::SimDriver;
 use hugin_proto::{
-    ChannelConfig, ClientMsg, Command, EngineStats, ServerMsg, SpectrumConfig, SpectrumSource,
-    StreamSpec, Traces,
+    ChannelConfig, ClientMsg, Command, ServerMsg, SpectrumConfig, SpectrumSource, StreamSpec,
+    Traces,
 };
 use hugin_types::DeviceArgs;
 use std::time::Duration;
-use test_engine::{TestEngine, Transport, both};
-
-fn start_engine(transport: Transport) -> TestEngine {
-    TestEngine::start(transport, vec![Box::new(SimDriver)])
-}
-
-async fn next_msg(client: &mut Client) -> ServerMsg {
-    loop {
-        let event = tokio::time::timeout(Duration::from_secs(10), client.recv())
-            .await
-            .expect("timed out waiting for the engine")
-            .expect("protocol error")
-            .expect("engine closed the connection");
-        if let ServerEvent::Msg(msg) = event {
-            return msg;
-        }
-    }
-}
-
-async fn ok(client: &mut Client, cmd: Command) {
-    client.send(&ClientMsg::Cmd { req: 9, cmd }).await.unwrap();
-    loop {
-        if let ServerMsg::CmdResult { req: 9, result } = next_msg(client).await {
-            result.expect("command refused");
-            return;
-        }
-    }
-}
-
-async fn stats(client: &mut Client) -> EngineStats {
-    client.send(&ClientMsg::Stats { req: 3 }).await.unwrap();
-    loop {
-        if let ServerMsg::Stats { req: 3, stats } = next_msg(client).await {
-            return *stats;
-        }
-    }
-}
+use test_engine::{TestEngine, both};
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_running_stream_is_counted() {
     both(async |transport| {
-        let engine = start_engine(transport);
+        let engine = TestEngine::with_sim(transport);
         let (mut client, _) = engine.connect("meter").await;
 
         // Nothing runs yet, but the client itself is there.
-        let idle = stats(&mut client).await;
+        let idle = client.stats().await;
         assert_eq!(idle.stream, None);
         assert_eq!(idle.clients.len(), 1);
         assert_eq!(idle.clients[0].name, "meter");
 
-        ok(&mut client, Command::OpenDevice(DeviceArgs::new("sim"))).await;
-        ok(&mut client, Command::StartStream).await;
+        client.ok(Command::OpenDevice(DeviceArgs::new("sim"))).await;
+        client.ok(Command::StartStream).await;
         let config = ChannelConfig {
             freq_hz: 7_200_000.0,
             demod: "hugin.demod.am".into(),
         };
-        ok(&mut client, Command::CreateChannel(config)).await;
+        client.ok(Command::CreateChannel(config)).await;
 
         tokio::time::sleep(Duration::from_millis(300)).await;
-        let first = stats(&mut client).await;
+        let first = client.stats().await;
         tokio::time::sleep(Duration::from_millis(1000)).await;
-        let second = stats(&mut client).await;
+        let second = client.stats().await;
         assert!(second.uptime_us > first.uptime_us);
         let elapsed = (second.uptime_us - first.uptime_us) as f64 * 1e-6;
 
@@ -99,8 +61,8 @@ async fn a_running_stream_is_counted() {
         }
 
         // The counters belong to the stream and go with it.
-        ok(&mut client, Command::StopStream).await;
-        assert_eq!(stats(&mut client).await.stream, None);
+        client.ok(Command::StopStream).await;
+        assert_eq!(client.stats().await.stream, None);
     })
     .await;
 }
@@ -108,16 +70,18 @@ async fn a_running_stream_is_counted() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_client_that_does_not_keep_up_is_counted() {
     both(async |transport| {
-        let engine = start_engine(transport);
+        let engine = TestEngine::with_sim(transport);
         let (mut watcher, _) = engine.connect("watcher").await;
-        ok(&mut watcher, Command::OpenDevice(DeviceArgs::new("sim"))).await;
+        watcher
+            .ok(Command::OpenDevice(DeviceArgs::new("sim")))
+            .await;
         // Many rows, so that a socket fills quickly.
         let spectrum = SpectrumConfig {
             rows_per_s: 200.0,
             ..SpectrumConfig::default()
         };
-        ok(&mut watcher, Command::SetSpectrum(spectrum)).await;
-        ok(&mut watcher, Command::StartStream).await;
+        watcher.ok(Command::SetSpectrum(spectrum)).await;
+        watcher.ok(Command::StartStream).await;
 
         // A client that asks for all of it and then reads nothing.
         let (mut stalled, _) = engine.connect("stalled").await;
@@ -138,13 +102,12 @@ async fn a_client_that_does_not_keep_up_is_counted() {
             .await
             .unwrap();
 
-        // While it reads nothing its socket fills, the connection waits for
-        // room, and rows pass it by.
+        // While it reads nothing its lane fills, and rows pass it by.
         tokio::time::sleep(Duration::from_millis(2000)).await;
 
         // Once it reads again it is told what it missed.
         let gap = loop {
-            if let ServerMsg::Gap { sub, missed } = next_msg(&mut stalled).await {
+            if let ServerMsg::Gap { sub, missed } = stalled.next_msg().await {
                 break (sub, missed);
             }
         };
@@ -152,7 +115,7 @@ async fn a_client_that_does_not_keep_up_is_counted() {
         assert!(gap.1 > 0);
 
         // And it has been counted; the client that reads has missed nothing.
-        let stats = stats(&mut watcher).await;
+        let stats = watcher.stats().await;
         let missed = |name: &str| {
             stats
                 .clients

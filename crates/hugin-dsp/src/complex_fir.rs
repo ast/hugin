@@ -170,13 +170,9 @@ impl Stage<Complex32, Complex32> for ComplexFir {
 mod tests {
     use super::*;
     use crate::design::kaiser::kaiser_bandpass;
-    use crate::testutil::{tone_amplitude, tones};
+    use hugin_testsig::{db, tone_amplitude, tones};
 
     const RATE: f64 = 12_000.0;
-
-    fn db(amplitude: f64) -> f64 {
-        20.0 * amplitude.max(1e-12).log10()
-    }
 
     #[test]
     fn impulse_response_is_the_taps() {

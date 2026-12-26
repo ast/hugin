@@ -4,46 +4,15 @@
 #[path = "support/test_engine.rs"]
 mod test_engine;
 
-use hugin_client::{Client, ServerEvent};
-use hugin_dev_sim::SimDriver;
-use hugin_proto::{ClientMsg, Command, DeviceState, ServerMsg, StateChange};
+use hugin_proto::{Command, DeviceState};
 use hugin_types::ParamValue;
-use std::time::Duration;
-use test_engine::{TestEngine, Transport, both};
+use test_engine::{TestClient, TestEngine, both};
 
-fn start_engine(transport: Transport) -> TestEngine {
-    TestEngine::start(transport, vec![Box::new(SimDriver)])
-}
-
-/// Sends a command and waits for its result. Returns it with the device
-/// state it led to, if it changed the device.
-async fn run(client: &mut Client, cmd: Command) -> (Result<(), String>, Option<DeviceState>) {
-    client.send(&ClientMsg::Cmd { req: 1, cmd }).await.unwrap();
-    let mut result = None;
-    let mut device = None;
-    loop {
-        let event = tokio::time::timeout(Duration::from_secs(5), client.recv())
-            .await
-            .expect("timed out waiting for the engine")
-            .expect("protocol error")
-            .expect("engine closed the connection");
-        match event {
-            ServerEvent::Msg(ServerMsg::CmdResult { result: r, .. }) => {
-                result = Some(r);
-                // The result may overtake the state change; the answer
-                // to a ping sent after it does not.
-                client.send(&ClientMsg::Ping(0)).await.unwrap();
-            }
-            ServerEvent::Msg(ServerMsg::State {
-                change: StateChange::Device(state),
-                ..
-            }) => device = state,
-            ServerEvent::Msg(ServerMsg::Pong(_)) => {
-                return (result.expect("a pong before the result"), device);
-            }
-            _ => {}
-        }
-    }
+/// A command's result, with the device as it then was if the command
+/// changed it.
+async fn run(client: &mut TestClient, cmd: Command) -> (Result<(), String>, Option<DeviceState>) {
+    let (result, changes) = client.command(cmd).await;
+    (result, changes.device())
 }
 
 fn lo_of(device: &DeviceState) -> Option<ParamValue> {
@@ -57,7 +26,7 @@ fn lo_of(device: &DeviceState) -> Option<ParamValue> {
 #[tokio::test]
 async fn clients_see_the_antennas_frequencies() {
     both(async |transport| {
-        let engine = start_engine(transport);
+        let engine = TestEngine::with_sim(transport);
         let (mut client, _) = engine.connect("test").await;
 
         let args = "sim,lo=125000000,center=7100000".parse().unwrap();
@@ -91,7 +60,7 @@ async fn clients_see_the_antennas_frequencies() {
 #[tokio::test]
 async fn a_bad_lo_is_refused_and_the_open_device_kept() {
     both(async |transport| {
-        let engine = start_engine(transport);
+        let engine = TestEngine::with_sim(transport);
         let (mut client, _) = engine.connect("test").await;
         let (result, device) = run(&mut client, Command::OpenDevice("sim".parse().unwrap())).await;
         result.unwrap();
@@ -114,7 +83,7 @@ async fn a_bad_lo_is_refused_and_the_open_device_kept() {
 #[tokio::test]
 async fn no_frequency_below_zero_is_told() {
     both(async |transport| {
-        let engine = start_engine(transport);
+        let engine = TestEngine::with_sim(transport);
         let (mut client, _) = engine.connect("test").await;
 
         // Without a centre the antenna is on shortwave, not where the

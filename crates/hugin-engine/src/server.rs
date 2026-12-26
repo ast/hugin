@@ -36,15 +36,18 @@ pub async fn serve_unix(listener: UnixListener, engine: EngineHandle) {
     loop {
         match listener.accept().await {
             // Whoever can open the socket is the machine's own.
-            Ok((stream, _)) => spawn_connection(
-                ServerConn::from_stream(stream),
-                engine.clone(),
-                "unix".to_string(),
-                Ok(Grant {
+            Ok((stream, _)) => {
+                let grant = Grant {
                     name: "local".to_string(),
                     access: Access::Control,
-                }),
-            ),
+                };
+                tokio::spawn(serve_connection(
+                    ServerConn::from_stream(stream),
+                    engine.clone(),
+                    "unix".to_string(),
+                    Ok(grant),
+                ));
+            }
             Err(err) => accept_failed(err).await,
         }
     }
@@ -77,29 +80,18 @@ pub async fn serve_quic(listener: QuicListener, engine: EngineHandle, admission:
     }
 }
 
-fn spawn_connection(
-    conn: ServerConn,
-    engine: EngineHandle,
-    peer: String,
-    admitted: Result<Grant, String>,
-) {
-    tokio::spawn(serve_connection(conn, engine, peer, admitted));
-}
-
 async fn serve_connection(
     conn: ServerConn,
     engine: EngineHandle,
     peer: String,
     admitted: Result<Grant, String>,
 ) {
-    {
-        match run_connection(conn, engine, admitted).await {
-            Ok(()) => debug!(peer, "connection closed"),
-            // A peer that just goes away (including the liveness probe in
-            // `bind_unix`) is not worth a warning.
-            Err(err) if err.is_disconnect() => debug!(peer, %err, "connection dropped"),
-            Err(err) => warn!(peer, %err, "connection ended"),
-        }
+    match run_connection(conn, engine, admitted).await {
+        Ok(()) => debug!(peer, "connection closed"),
+        // A peer that just goes away (including the liveness probe in
+        // `bind_unix`) is not worth a warning.
+        Err(err) if err.is_disconnect() => debug!(peer, %err, "connection dropped"),
+        Err(err) => warn!(peer, %err, "connection ended"),
     }
 }
 

@@ -48,13 +48,13 @@ impl AudioSink {
         }
     }
 
-    /// Linear gain; 1.0 plays the audio as the engine delivered it.
     /// Sets how much audio is kept in hand before it is played, in
     /// milliseconds: more for a link whose packets come unevenly.
     pub fn set_cushion_ms(&self, ms: u32) {
         self.shared.cushion_ms.store(ms, Ordering::Relaxed);
     }
 
+    /// Linear gain; 1.0 plays the audio as the engine delivered it.
     pub fn set_volume(&self, volume: f32) {
         self.shared
             .volume

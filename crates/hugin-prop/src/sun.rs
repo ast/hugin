@@ -6,7 +6,7 @@ use hugin_types::Location;
 const RISE_DEG: f64 = -0.833;
 
 /// Below this the sky is dark: the end of civil twilight.
-const DARK_DEG: f64 = -6.0;
+pub(crate) const DARK_DEG: f64 = -6.0;
 
 /// How the sky is at a place.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,8 +36,9 @@ pub struct Sun {
 }
 
 impl Sun {
-    /// Where the sun is. Good to a few hundredths of a degree for the
-    /// decades around now, which is far better than anything here needs.
+    /// Where the sun is, by the Astronomical Almanac's low-precision
+    /// formulas. Good to a few hundredths of a degree for the decades
+    /// around now, which is far better than anything here needs.
     pub fn at(place: Location, now: UtcTime) -> Sun {
         // Days since noon on the first of January 2000.
         let days = now.0 as f64 / 86_400.0 - 10_957.5;

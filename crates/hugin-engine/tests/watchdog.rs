@@ -23,7 +23,6 @@ impl Receiver for SilentReceiver {
             freq_ranges: vec![(0.0, 30e6)],
             sample_rates: vec![768_000.0],
             realtime: true,
-            tunable: true,
         }
     }
 

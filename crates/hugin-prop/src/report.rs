@@ -1,4 +1,4 @@
-use crate::{Estimate, RatedBand, Rating, SpaceWeather, Sun};
+use crate::{Estimate, RatedBand, SpaceWeather, Sun};
 use hugin_bandplan::{Kind, Plan, UtcTime};
 use hugin_types::Location;
 
@@ -111,21 +111,12 @@ impl Report {
             estimate.muf_hz / 1e6
         ))
     }
-
-    /// The names of the bands of a kind that are rated so, in a line.
-    pub fn bands_rated(&self, kind: Kind, rating: Rating) -> String {
-        self.bands
-            .iter()
-            .filter(|band| band.kind == kind && band.rating == rating)
-            .map(|band| band.name.as_str())
-            .collect::<Vec<_>>()
-            .join(", ")
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Rating;
     use hugin_bandplan::PlanFile;
 
     #[test]
@@ -182,8 +173,7 @@ mod tests {
         let names: Vec<&str> = full.bands.iter().map(|band| band.name.as_str()).collect();
         assert_eq!(names, ["80 m", "20 m", "10 m"]);
         assert_eq!((full.bands[1].lo_hz, full.bands[1].hi_hz), (14e6, 14.35e6));
-        assert_eq!(full.bands_rated(Kind::Amateur, Rating::Good), "80 m, 20 m");
-        assert_eq!(full.bands_rated(Kind::Amateur, Rating::Closed), "10 m");
-        assert_eq!(full.bands_rated(Kind::Broadcast, Rating::Good), "");
+        let ratings: Vec<Rating> = full.bands.iter().map(|band| band.rating).collect();
+        assert_eq!(ratings, [Rating::Good, Rating::Good, Rating::Closed]);
     }
 }

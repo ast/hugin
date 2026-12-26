@@ -17,6 +17,16 @@ pub enum EngineRef {
 impl EngineRef {
     /// What stands for the engine on this machine.
     pub const LOCAL: &str = "local";
+
+    /// The text that asks for this engine again, as `FromStr` reads it:
+    /// `local` for this machine's own socket, what `Display` writes for
+    /// any other.
+    pub fn text(&self) -> String {
+        match self {
+            EngineRef::At(endpoint) if *endpoint == Endpoint::default_unix() => Self::LOCAL.into(),
+            other => other.to_string(),
+        }
+    }
 }
 
 impl FromStr for EngineRef {
@@ -76,6 +86,8 @@ mod tests {
             Ok(EngineRef::Named("Shack in the garden".into()))
         );
         assert_eq!("local".parse(), Ok(EngineRef::At(Endpoint::default_unix())));
+        assert_eq!(EngineRef::At(Endpoint::default_unix()).text(), "local");
+        assert_eq!(EngineRef::Named("shack".into()).text(), "shack");
     }
 
     #[test]

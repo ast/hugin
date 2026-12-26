@@ -6,8 +6,8 @@ use std::path::PathBuf;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NetConfig {
     /// Made the first time it is needed.
-    pub identity: PathBuf,
-    pub known_engines: PathBuf,
+    pub identity: Option<PathBuf>,
+    pub known_engines: Option<PathBuf>,
     /// Whether an engine met for the first time is taken on trust and
     /// remembered. If not, meeting one ends with
     /// `ClientError::UnknownEngine`, for the user to decide.
@@ -17,7 +17,8 @@ pub struct NetConfig {
 impl NetConfig {
     /// The user's own: `~/.local/state/hugin/identity.key` and
     /// `~/.config/hugin/known_engines`. Engines not met before are not
-    /// trusted unasked.
+    /// trusted unasked. A user without a home has neither file, and
+    /// reaches only engines on this machine.
     pub fn for_user() -> NetConfig {
         NetConfig {
             identity: Identity::default_path(),

@@ -19,8 +19,8 @@ pub struct SpaceWeather {
 }
 
 impl SpaceWeather {
-    /// The smoothed sunspot number that goes with the solar flux, by the
-    /// usual fit between the two.
+    /// The smoothed sunspot number R that goes with the solar flux F: the
+    /// usual fit F = 63.7 + 0.728 R + 0.00089 R², solved for R.
     pub fn sunspot_number(&self) -> f64 {
         (33.52 * (85.12 + self.solar_flux).max(0.0).sqrt() - 408.99).max(0.0)
     }

@@ -1,16 +1,18 @@
 //! Peak decay for the spectrum trace: a signal that disappears fades out
 //! instead of vanishing, which makes short transmissions easier to see.
 
+use hugin_proto::SpectrumFrame;
+
 /// Advances the displayed levels by one row.
 ///
 /// `shown` and `new` are quantised levels (the units of
-/// `SpectrumFrame::quantize`, zero meaning no data), `shown` kept as floats
+/// `SpectrumFrame::quantize`, `NO_DATA` among them), `shown` kept as floats
 /// so that slow decays are not lost to rounding. Each column jumps up to a
 /// stronger new level at once and otherwise falls by `drop` levels, never
 /// below the new level.
 pub fn decay_row(shown: &mut [f32], new: &[u8], drop: f32) {
     for (shown, &new) in shown.iter_mut().zip(new) {
-        *shown = if new == 0 {
+        *shown = if new == SpectrumFrame::NO_DATA {
             0.0
         } else {
             (new as f32).max(*shown - drop)

@@ -4,49 +4,25 @@
 #[path = "support/test_engine.rs"]
 mod test_engine;
 
-use hugin_client::{Client, ServerEvent};
-use hugin_dev_sim::SimDriver;
+use hugin_client::ServerEvent;
 use hugin_proto::{
     ClientMsg, Command, DeviceState, MediaHeader, ServerMsg, SpectrumFrame, SpectrumSource,
     StateChange, StreamSpec, SubInfo, Traces,
 };
 use hugin_types::DeviceArgs;
 use std::time::Duration;
-use test_engine::{TestEngine, Transport, both};
+use test_engine::{TestClient, TestEngine, both};
 
 const CENTER: f64 = 7_100_000.0;
 const RATE: f64 = 768_000.0;
 
-fn start_engine(transport: Transport) -> TestEngine {
-    TestEngine::start(transport, vec![Box::new(SimDriver)])
-}
-
-async fn next_event(client: &mut Client) -> ServerEvent {
-    tokio::time::timeout(Duration::from_secs(10), client.recv())
-        .await
-        .expect("timed out waiting for the engine")
-        .expect("protocol error")
-        .expect("engine closed the connection")
-}
-
-/// Sends a command and returns its result, skipping everything else.
-async fn command(client: &mut Client, cmd: Command) -> Result<(), String> {
-    client.send(&ClientMsg::Cmd { req: 99, cmd }).await.unwrap();
-    loop {
-        if let ServerEvent::Msg(ServerMsg::CmdResult { req: 99, result }) = next_event(client).await
-        {
-            return result;
-        }
-    }
-}
-
 /// The next device state the engine broadcasts.
-async fn next_device_state(client: &mut Client) -> Option<DeviceState> {
+async fn next_device_state(client: &mut TestClient) -> Option<DeviceState> {
     loop {
         if let ServerEvent::Msg(ServerMsg::State {
             change: StateChange::Device(device),
             ..
-        }) = next_event(client).await
+        }) = client.next().await
         {
             return device;
         }
@@ -54,9 +30,9 @@ async fn next_device_state(client: &mut Client) -> Option<DeviceState> {
 }
 
 /// The next spectrum frame of a subscription.
-async fn next_frame(client: &mut Client, sub: u32) -> (MediaHeader, SpectrumFrame) {
+async fn next_frame(client: &mut TestClient, sub: u32) -> (MediaHeader, SpectrumFrame) {
     loop {
-        if let ServerEvent::Media(header, payload) = next_event(client).await
+        if let ServerEvent::Media(header, payload) = client.next().await
             && header.sub == sub
         {
             return (header, SpectrumFrame::decode(payload).unwrap());
@@ -65,7 +41,7 @@ async fn next_frame(client: &mut Client, sub: u32) -> (MediaHeader, SpectrumFram
 }
 
 async fn subscribe(
-    client: &mut Client,
+    client: &mut TestClient,
     sub: u32,
     f_lo: f64,
     f_hi: f64,
@@ -88,9 +64,7 @@ async fn subscribe(
         .await
         .unwrap();
     loop {
-        if let ServerEvent::Msg(ServerMsg::SubResult { sub: got, result }) =
-            next_event(client).await
-        {
+        if let ServerEvent::Msg(ServerMsg::SubResult { sub: got, result }) = client.next().await {
             assert_eq!(got, sub);
             return result;
         }
@@ -98,7 +72,7 @@ async fn subscribe(
 }
 
 /// Highest level in dBFS per bin of the max trace over `frames` frames.
-async fn peaks(client: &mut Client, sub: u32, frames: usize) -> Vec<Option<f32>> {
+async fn peaks(client: &mut TestClient, sub: u32, frames: usize) -> Vec<Option<f32>> {
     let mut levels: Vec<u8> = Vec::new();
     for _ in 0..frames {
         let (_, frame) = next_frame(client, sub).await;
@@ -110,32 +84,27 @@ async fn peaks(client: &mut Client, sub: u32, frames: usize) -> Vec<Option<f32>>
     levels.into_iter().map(SpectrumFrame::dequantize).collect()
 }
 
-async fn open_and_start(client: &mut Client, device: &str) {
-    let args: DeviceArgs = device.parse().unwrap();
-    command(client, Command::OpenDevice(args)).await.unwrap();
-    command(client, Command::StartStream).await.unwrap();
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn device_lifecycle_is_broadcast() {
     both(async |transport| {
-        let engine = start_engine(transport);
+        let engine = TestEngine::with_sim(transport);
         let (mut controller, _) = engine.connect("controller").await;
         let (mut watcher, _) = engine.connect("watcher").await;
 
         assert_eq!(
-            command(&mut controller, Command::StartStream).await,
+            controller.command(Command::StartStream).await.0,
             Err("no device is open".into())
         );
-        let unknown = command(
-            &mut controller,
-            Command::OpenDevice(DeviceArgs::new("nonesuch")),
-        )
-        .await;
+        let unknown = controller
+            .command(Command::OpenDevice(DeviceArgs::new("nonesuch")))
+            .await
+            .0;
         assert!(unknown.unwrap_err().contains("unknown driver"));
 
-        command(&mut controller, Command::OpenDevice(DeviceArgs::new("sim")))
+        controller
+            .command(Command::OpenDevice(DeviceArgs::new("sim")))
             .await
+            .0
             .unwrap();
         let opened = next_device_state(&mut watcher).await.expect("a device");
         assert_eq!(opened.driver, "sim");
@@ -146,14 +115,14 @@ async fn device_lifecycle_is_broadcast() {
         assert!(opened.sample_rates.contains(&192_000.0));
         assert_eq!(opened.params[0].0.id, "noise");
 
-        command(&mut controller, Command::StartStream)
-            .await
-            .unwrap();
+        controller.command(Command::StartStream).await.0.unwrap();
         assert!(next_device_state(&mut watcher).await.unwrap().streaming);
 
         // The device reports the frequency it actually tuned to.
-        command(&mut controller, Command::SetCenter(-1.0))
+        controller
+            .command(Command::SetCenter(-1.0))
             .await
+            .0
             .unwrap();
         assert_eq!(
             next_device_state(&mut watcher).await.unwrap().center_hz,
@@ -161,26 +130,28 @@ async fn device_lifecycle_is_broadcast() {
         );
 
         // Changing the rate restarts the stream behind the scenes.
-        command(&mut controller, Command::SetSampleRate(192_000.0))
+        controller
+            .command(Command::SetSampleRate(192_000.0))
             .await
+            .0
             .unwrap();
         let retimed = next_device_state(&mut watcher).await.unwrap();
         assert_eq!((retimed.sample_rate, retimed.streaming), (192_000.0, true));
         // A rate it does not have is refused with the stream left alone: the
         // next thing the watcher hears of is the stop.
         assert!(
-            command(&mut controller, Command::SetSampleRate(1.0))
+            controller
+                .command(Command::SetSampleRate(1.0))
                 .await
+                .0
                 .is_err()
         );
 
-        command(&mut controller, Command::StopStream).await.unwrap();
+        controller.command(Command::StopStream).await.0.unwrap();
         let stopped = next_device_state(&mut watcher).await.unwrap();
         assert_eq!((stopped.sample_rate, stopped.streaming), (192_000.0, false));
 
-        command(&mut controller, Command::CloseDevice)
-            .await
-            .unwrap();
+        controller.command(Command::CloseDevice).await.0.unwrap();
         assert_eq!(next_device_state(&mut watcher).await, None);
 
         // A late joiner sees the same.
@@ -193,9 +164,9 @@ async fn device_lifecycle_is_broadcast() {
 #[tokio::test(flavor = "multi_thread")]
 async fn spectrum_shows_the_simulated_band() {
     both(async |transport| {
-        let engine = start_engine(transport);
+        let engine = TestEngine::with_sim(transport);
         let (mut client, _) = engine.connect("viewer").await;
-        open_and_start(&mut client, "sim").await;
+        client.start_sim().await;
 
         // The whole band at 1 kHz per bin, plus 100 kHz beyond each edge.
         let (f_lo, f_hi) = (
@@ -272,9 +243,9 @@ async fn spectrum_shows_the_simulated_band() {
 #[tokio::test(flavor = "multi_thread")]
 async fn zoom_and_retune() {
     both(async |transport| {
-        let engine = start_engine(transport);
+        let engine = TestEngine::with_sim(transport);
         let (mut client, _) = engine.connect("viewer").await;
-        open_and_start(&mut client, "sim").await;
+        client.start_sim().await;
 
         // 10 kHz around the AM station at 100 Hz per bin.
         subscribe(&mut client, 5, 7_195_000.0, 7_205_000.0, 100)
@@ -292,8 +263,10 @@ async fn zoom_and_retune() {
 
         // Retuning does not move signals on an absolute frequency axis, and the
         // first frame afterwards is marked.
-        command(&mut client, Command::SetCenter(CENTER + 150_000.0))
+        client
+            .command(Command::SetCenter(CENTER + 150_000.0))
             .await
+            .0
             .unwrap();
         loop {
             let (header, _) = next_frame(&mut client, 5).await;
@@ -341,7 +314,7 @@ async fn zoom_and_retune() {
 #[tokio::test(flavor = "multi_thread")]
 async fn bad_subscriptions_are_refused() {
     both(async |transport| {
-        let engine = start_engine(transport);
+        let engine = TestEngine::with_sim(transport);
         let (mut client, _) = engine.connect("viewer").await;
 
         assert!(
@@ -377,7 +350,7 @@ async fn bad_subscriptions_are_refused() {
             })
             .await
             .unwrap();
-        match next_event(&mut client).await {
+        match client.next().await {
             ServerEvent::Msg(ServerMsg::SubResult {
                 sub: 2,
                 result: Err(_),
@@ -391,9 +364,9 @@ async fn bad_subscriptions_are_refused() {
 #[tokio::test(flavor = "multi_thread")]
 async fn frames_stop_with_the_stream_and_after_unsubscribe() {
     both(async |transport| {
-        let engine = start_engine(transport);
+        let engine = TestEngine::with_sim(transport);
         let (mut client, _) = engine.connect("viewer").await;
-        open_and_start(&mut client, "sim").await;
+        client.start_sim().await;
         subscribe(&mut client, 1, CENTER - 10_000.0, CENTER + 10_000.0, 100)
             .await
             .unwrap();
@@ -407,7 +380,7 @@ async fn frames_stop_with_the_stream_and_after_unsubscribe() {
         // effect; after it, nothing more may arrive.
         client.send(&ClientMsg::Ping(1)).await.unwrap();
         loop {
-            if let ServerEvent::Msg(ServerMsg::Pong(1)) = next_event(&mut client).await {
+            if let ServerEvent::Msg(ServerMsg::Pong(1)) = client.next().await {
                 break;
             }
         }
@@ -420,7 +393,7 @@ async fn frames_stop_with_the_stream_and_after_unsubscribe() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_bounded_source_ends_the_stream() {
     both(async |transport| {
-        let engine = start_engine(transport);
+        let engine = TestEngine::with_sim(transport);
         let (mut client, _) = engine.connect("viewer").await;
         subscribe(&mut client, 1, CENTER - 100_000.0, CENTER + 100_000.0, 200)
             .await
@@ -428,9 +401,7 @@ async fn a_bounded_source_ends_the_stream() {
 
         // Half a second of signal, delivered as fast as the engine takes it.
         let args: DeviceArgs = "sim,samples=384000,realtime=false".parse().unwrap();
-        command(&mut client, Command::OpenDevice(args))
-            .await
-            .unwrap();
+        client.command(Command::OpenDevice(args)).await.0.unwrap();
         client
             .send(&ClientMsg::Cmd {
                 req: 1,
@@ -442,7 +413,7 @@ async fn a_bounded_source_ends_the_stream() {
         let mut frames = 0;
         let mut saw_start = false;
         loop {
-            match next_event(&mut client).await {
+            match client.next().await {
                 ServerEvent::Media(..) => frames += 1,
                 ServerEvent::Msg(ServerMsg::State {
                     origin,
@@ -460,6 +431,15 @@ async fn a_bounded_source_ends_the_stream() {
                 _ => {}
             }
         }
+        // The lanes do not wait for each other: the last row may come
+        // after the word that the stream stopped.
+        while let Ok(Ok(Some(event))) =
+            tokio::time::timeout(Duration::from_millis(300), client.0.recv()).await
+        {
+            if matches!(event, ServerEvent::Media(..)) {
+                frames += 1;
+            }
+        }
         // Rows are counted out in samples, not time: the first is complete after
         // one FFT length (262144 samples), then one follows every 38400 samples.
         // 384000 samples hold exactly four.
@@ -471,10 +451,10 @@ async fn a_bounded_source_ends_the_stream() {
 #[tokio::test(flavor = "multi_thread")]
 async fn min_and_max_bracket_what_is_in_a_column() {
     both(async |transport| {
-        let engine = start_engine(transport);
+        let engine = TestEngine::with_sim(transport);
         let (mut client, welcome) = engine.connect("viewer").await;
         assert_eq!(welcome.snapshot.spectrum.fft_size, 262_144);
-        open_and_start(&mut client, "sim").await;
+        client.start_sim().await;
 
         // 1 kHz columns: about 340 FFT bins each.
         let (f_lo, f_hi) = (7_150_000.0, 7_250_000.0);
@@ -528,9 +508,9 @@ async fn min_and_max_bracket_what_is_in_a_column() {
 #[tokio::test(flavor = "multi_thread")]
 async fn fft_size_and_row_rate_can_be_changed_while_streaming() {
     both(async |transport| {
-        let engine = start_engine(transport);
+        let engine = TestEngine::with_sim(transport);
         let (mut client, welcome) = engine.connect("viewer").await;
-        open_and_start(&mut client, "sim").await;
+        client.start_sim().await;
         subscribe(&mut client, 1, CENTER - 5_000.0, CENTER + 5_000.0, 100)
             .await
             .unwrap();
@@ -544,8 +524,10 @@ async fn fft_size_and_row_rate_can_be_changed_while_streaming() {
             rows_per_s: 50.0,
             ..welcome.snapshot.spectrum
         };
-        command(&mut client, Command::SetSpectrum(config))
+        client
+            .command(Command::SetSpectrum(config))
             .await
+            .0
             .unwrap();
         let mut seen = Vec::new();
         let first = loop {

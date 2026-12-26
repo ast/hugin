@@ -222,7 +222,7 @@ impl Registry {
 mod tests {
     use super::*;
 
-    fn tcp(addr: &str) -> Endpoint {
+    fn quic(addr: &str) -> Endpoint {
         Endpoint::Quic(addr.to_string())
     }
 
@@ -236,7 +236,7 @@ mod tests {
         assert_eq!(registry.resolve(None).unwrap().name, LOCAL);
 
         // A local socket that is not there steps aside for a configured one.
-        let registry = Registry::with_local(vec![("lab".into(), tcp("lab:7373"))], nowhere());
+        let registry = Registry::with_local(vec![("lab".into(), quic("lab:7373"))], nowhere());
         let only = registry.resolve(None).unwrap();
         assert_eq!(
             (only.name.as_str(), only.source),
@@ -248,8 +248,8 @@ mod tests {
     fn several_engines_must_be_told_apart() {
         let registry = Registry::with_local(
             vec![
-                ("lab".into(), tcp("lab:7373")),
-                ("roof".into(), tcp("roof:7373")),
+                ("lab".into(), quic("lab:7373")),
+                ("roof".into(), quic("roof:7373")),
             ],
             nowhere(),
         );
@@ -257,7 +257,7 @@ mod tests {
         assert!(refused.contains("lab, roof"), "{refused}");
         assert_eq!(
             registry.resolve(Some("roof")).unwrap().endpoint,
-            tcp("roof:7373")
+            quic("roof:7373")
         );
         assert!(registry.resolve(Some("cellar")).is_err());
     }
@@ -266,7 +266,7 @@ mod tests {
     fn an_endpoint_serves_as_a_name() {
         let registry = Registry::with_local(Vec::new(), nowhere());
         let named = registry.resolve(Some("quic:10.0.0.7:7373")).unwrap();
-        assert_eq!(named.endpoint, tcp("10.0.0.7:7373"));
+        assert_eq!(named.endpoint, quic("10.0.0.7:7373"));
         assert_eq!(named.source, Source::Named);
         // And is remembered.
         assert!(
@@ -279,13 +279,13 @@ mod tests {
 
     #[test]
     fn discovered_engines_come_and_go() {
-        let registry = Registry::with_local(vec![("lab".into(), tcp("lab:7373"))], nowhere());
-        registry.discovered("attic", tcp("192.168.1.9:7373"));
+        let registry = Registry::with_local(vec![("lab".into(), quic("lab:7373"))], nowhere());
+        registry.discovered("attic", quic("192.168.1.9:7373"));
         // An announcement does not redirect what the user configured.
-        registry.discovered("lab", tcp("evil:1"));
+        registry.discovered("lab", quic("evil:1"));
         assert_eq!(
             registry.resolve(Some("lab")).unwrap().endpoint,
-            tcp("lab:7373")
+            quic("lab:7373")
         );
         assert_eq!(
             registry.resolve(Some("attic")).unwrap().source,

@@ -62,9 +62,11 @@ fn station_line(station: &Station) -> String {
 }
 
 pub fn run(region: u8, action: BandplanAction) -> Result<()> {
+    // One moment for the whole answer.
+    let now = UtcTime::now();
     match action {
         BandplanAction::At { hz, within, all } => {
-            let plan = load(region);
+            let plan = load(region, now);
             match plan.band_at(hz) {
                 Some(band) => println!(
                     "band: {} ({}), {} to {}",
@@ -84,11 +86,11 @@ pub fn run(region: u8, action: BandplanAction) -> Result<()> {
                     mhz(segment.hi_hz)
                 );
             }
-            stations(&plan, hz - within, hz + within, all);
+            stations(&plan, hz - within, hz + within, all, now);
         }
         BandplanAction::ImportSdrpp { file } => print!("{}", import_sdrpp(&file)?.to_toml()),
         BandplanAction::List { lo, hi, all } => {
-            let plan = load(region);
+            let plan = load(region, now);
             for band in plan.bands_in(lo, hi) {
                 println!(
                     "{:>14} to {:>14}  {}  ({})",
@@ -106,7 +108,7 @@ pub fn run(region: u8, action: BandplanAction) -> Result<()> {
                     );
                 }
             }
-            stations(&plan, lo, hi, all);
+            stations(&plan, lo, hi, all, now);
         }
         BandplanAction::Export { dir } => {
             std::fs::create_dir_all(&dir)
@@ -151,8 +153,8 @@ pub fn run(region: u8, action: BandplanAction) -> Result<()> {
 
 /// The plan as the programs use it, with what is wrong with the files
 /// said on the way.
-fn load(region: u8) -> Plan {
-    let (plan, problems) = Plan::load(region, &config_dir(), &cache_dir(), UtcTime::now());
+pub fn load(region: u8, now: UtcTime) -> Plan {
+    let (plan, problems) = Plan::load(region, &config_dir(), &cache_dir(), now);
     for problem in problems {
         eprintln!("hugin-ctl: band plan: {problem}");
     }
@@ -161,21 +163,21 @@ fn load(region: u8) -> Plan {
 
 /// Prints the stations in a range: those on the air now, or all that are
 /// known, each with its schedule.
-fn stations(plan: &Plan, lo_hz: f64, hi_hz: f64, all: bool) {
+fn stations(plan: &Plan, lo_hz: f64, hi_hz: f64, all: bool, now: UtcTime) {
     if all {
         for station in plan.stations_in(lo_hz, hi_hz) {
             println!("{}", station_line(station));
         }
         return;
     }
-    let on_air = plan.on_air(lo_hz, hi_hz, UtcTime::now());
+    let on_air = plan.on_air(lo_hz, hi_hz, now);
     for station in &on_air {
         println!("{}", station_line(station));
     }
     let silent = plan
         .stations_in(lo_hz, hi_hz)
         .iter()
-        .filter(|station| !station.on_air(UtcTime::now()))
+        .filter(|station| !station.on_air(now))
         .count();
     if silent > 0 {
         println!("({silent} more are not on the air now: --all lists them)");

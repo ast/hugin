@@ -56,10 +56,6 @@ impl Interpolator {
             scratch: vec![0.0; taps - 1],
         }
     }
-
-    pub fn factor(&self) -> usize {
-        self.factor
-    }
 }
 
 impl Stage<f32, f32> for Interpolator {
@@ -94,7 +90,7 @@ impl Stage<f32, f32> for Interpolator {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testutil::tone_amplitude;
+    use hugin_testsig::tone_amplitude;
     use num_complex::Complex32;
 
     fn cosine(freq: f64, rate: f64, n: usize) -> Vec<f32> {

@@ -1,6 +1,6 @@
 use crate::audio_sink::Shared;
 use crate::sample_ring::SampleRing;
-use crate::{AudioDecoder, AudioSink, JitterBuffer};
+use crate::{AudioSink, JitterBuffer};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -24,7 +24,7 @@ impl AudioOutput {
             .ok_or_else(|| "there is no audio output device".to_string())?;
 
         // Float samples at the engine's rate; stereo if there is a choice.
-        let rate = AudioDecoder::SAMPLE_RATE;
+        let rate = hugin_proto::AUDIO_SAMPLE_RATE;
         let config = device
             .supported_output_configs()
             .map_err(|err| format!("could not query the audio device: {err}"))?
@@ -99,7 +99,6 @@ impl AudioOutput {
                         .store(jitter.overflows(), Ordering::Relaxed);
                 },
                 move |err| {
-                    eprintln!("audio output error: {err}");
                     *for_errors
                         .error
                         .lock()

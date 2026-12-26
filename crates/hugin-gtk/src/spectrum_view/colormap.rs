@@ -1,11 +1,5 @@
 use crate::palette::Palette;
 
-/// How bright a colour looks, from 0 to 1.
-#[cfg(test)]
-fn luma(color: &[u8]) -> f32 {
-    (0.2126 * color[0] as f32 + 0.7152 * color[1] as f32 + 0.0722 * color[2] as f32) / 255.0
-}
-
 /// The waterfall's colours from weakest to strongest in a palette, as
 /// 256 RGB triples.
 pub fn waterfall(palette: Palette) -> Vec<u8> {
@@ -32,6 +26,11 @@ pub fn waterfall(palette: Palette) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// How bright a colour looks, from 0 to 1.
+    fn luma(color: &[u8]) -> f32 {
+        (0.2126 * color[0] as f32 + 0.7152 * color[1] as f32 + 0.0722 * color[2] as f32) / 255.0
+    }
 
     #[test]
     fn runs_from_dark_to_bright() {

@@ -109,7 +109,7 @@ impl Window {
                 // Only an answer to the question that is up, about the
                 // key it shows; the network thread checks the same of
                 // the key it holds.
-                if self.asking_about.borrow().as_deref() == Some(fingerprint.trim()) {
+                if self.question_is_about(&fingerprint) {
                     self.question_settled();
                     self.session.set_fault(String::new());
                     self.session.waiting("Connecting to the engine".to_string());

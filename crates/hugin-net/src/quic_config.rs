@@ -24,7 +24,7 @@ pub(crate) fn transport() -> Arc<quinn::TransportConfig> {
             .expect("eight seconds is a valid idle timeout"),
     ));
     // The engine opens two streams for media; a client opens one for
-    // control. Nothing more is expected.
+    // control. Nothing more is expected, and little more is allowed.
     transport.max_concurrent_bidi_streams(4u32.into());
     transport.max_concurrent_uni_streams(4u32.into());
     Arc::new(transport)

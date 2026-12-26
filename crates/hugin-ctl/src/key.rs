@@ -1,6 +1,6 @@
 //! `hugin-ctl key`: the key this user's clients show to engines.
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use clap::Subcommand;
 use hugin_net::Identity;
 use std::path::{Path, PathBuf};
@@ -21,7 +21,9 @@ pub enum KeyAction {
 pub fn run(action: KeyAction) -> Result<()> {
     match action {
         KeyAction::Show { file } => {
-            let path = file.unwrap_or_else(Identity::default_path);
+            let path = file
+                .or_else(Identity::default_path)
+                .context("no home directory to keep a key in: name one with --file")?;
             let (line, fingerprint) = show(&path, &owner())?;
             println!("{line}");
             eprintln!("fingerprint: {fingerprint}");

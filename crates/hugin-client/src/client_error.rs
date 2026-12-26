@@ -5,10 +5,10 @@ use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum ClientError {
-    #[error("could not connect to {endpoint}")]
+    #[error("could not connect to {endpoint}: {reason}")]
     Connect {
         endpoint: String,
-        source: std::io::Error,
+        reason: std::io::Error,
     },
     #[error(transparent)]
     Proto(#[from] ProtoError),
@@ -44,9 +44,8 @@ pub enum ClientError {
 }
 
 impl ClientError {
-    /// True when trying again would only meet the same answer: the engine
-    /// speaks another version of the protocol, shows another key than it
-    /// did, or will not have this client. Anything else may pass.
+    /// True when trying again would only meet the same answer. Anything
+    /// else may pass.
     pub fn is_final(&self) -> bool {
         use hugin_net::NetError;
         if let ClientError::Discovery(err) = self {
@@ -60,6 +59,7 @@ impl ClientError {
                 | ClientError::Proto(ProtoError::VersionMismatch { .. } | ProtoError::BadMagic(_))
                 | ClientError::Net(
                     NetError::Proto(ProtoError::VersionMismatch { .. } | ProtoError::BadMagic(_))
+                        | NetError::NoHome(_)
                         | NetError::BadIdentity { .. }
                         | NetError::BadKnownEngines { .. }
                 )

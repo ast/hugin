@@ -23,11 +23,3 @@ id!(
     /// A receive channel inside the wideband input.
     ChannelId
 );
-id!(
-    /// A plugin instance attached to a channel.
-    PluginInstId
-);
-id!(
-    /// A running or finished recording.
-    RecordingId
-);

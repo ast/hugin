@@ -30,7 +30,7 @@ each other.
 | Lane | Carries | When the client is slow |
 |---|---|---|
 | control | answers, state changes | never dropped; a client 256 frames behind is let go, told why, and its connection closed |
-| spectrum | spectrum rows | rows are skipped, counted, and told of in one `Gap` before the next row that gets through |
+| spectrum | spectrum rows | rows are skipped, counted, and told of in one `Gap` (`missed` counts the engine's rows) before the next row that gets through |
 | audio | audio packets | packets are dropped and counted; the next one sent is flagged as following a hole |
 
 Over a **Unix socket** the three share the stream. Frames are written one
@@ -210,8 +210,8 @@ new snapshot and asks for its streams anew. It stops trying only where
 trying cannot help: another protocol version (shown or announced),
 another key than remembered, an engine not met before that the user
 has not said to trust, a `Reject`, a name that two engines
-announce, or a key file or `known_engines` of its own that cannot be
-read.
+announce, a key file or `known_engines` of its own that cannot be
+understood, or no home directory to keep them in.
 
 ## Audio over a lossy link
 
@@ -231,7 +231,6 @@ jitter.
 
 | | |
 |---|---|
-| Protocol version | 11 |
 | Default port | 7373/udp |
 | Largest frame | 1 MiB |
 | Handshake steps | 5 s each |

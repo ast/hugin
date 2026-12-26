@@ -139,7 +139,6 @@ fn demod(demod: &DemodDesc) -> Value {
     json!({ "id": demod.id, "name": demod.name, "presets": presets })
 }
 
-/// Everything about an engine's state.
 /// Where the receiver is, or null if the engine has not been told.
 pub fn location(location: &Option<hugin_types::Location>) -> Value {
     match location {
@@ -152,6 +151,7 @@ pub fn location(location: &Option<hugin_types::Location>) -> Value {
     }
 }
 
+/// Everything about an engine's state.
 pub fn state(state: &EngineState, revision: u64, demods: &[DemodDesc]) -> Value {
     json!({
         "revision": revision,

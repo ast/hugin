@@ -14,7 +14,7 @@ seconds of signal were processed per second (`speed`) and what each DSP thread c
 of one core it would need with the signal coming in real time. That share is the number to \
 compare between builds and machines. The speed is set by the slowest thread in the chain, and \
 that is often the simulator making the samples rather than the DSP. Takes over the engine's receiver for the run, so it refuses unless \
-no receiver or the simulator is open; afterwards the simulator is opened again as it was, or \
+no receiver or the simulator is open; afterwards the simulator is opened again at the rate and centre it had, or \
 the receiver closed. Channels that exist take part; those added for the run are removed.";
 
 /// How often the engine is asked how far it has got.
@@ -109,7 +109,8 @@ pub async fn run(context: &Context, args: Args) -> Result<Value, String> {
     link.command(Command::OpenDevice(device)).await?;
 
     // From here on the engine is put back as it was, whatever happens.
-    let outcome = measure(context, &link, &args).await;
+    let mut added = Vec::new();
+    let outcome = measure(context, &link, &args, &mut added).await;
 
     let restored = match &previous {
         Some(device) => {
@@ -125,55 +126,39 @@ pub async fn run(context: &Context, args: Args) -> Result<Value, String> {
         None => link.command(Command::CloseDevice).await,
     };
 
-    let (mut out, added) = outcome?;
+    let mut removed = Ok(());
     for id in added {
-        link.command(Command::RemoveChannel(id)).await?;
+        removed = removed.and(link.command(Command::RemoveChannel(id)).await);
     }
+
+    let mut out = outcome?;
     restored
         .map_err(|err| format!("the run went well, but the receiver was not put back: {err}"))?;
+    removed.map_err(|err| format!("the run went well, but its channels remain: {err}"))?;
     out["engine"] = json!(name);
     Ok(out)
 }
 
-/// Adds the channels, runs the stream to its end and reports. Returns the
-/// channels it added along with the report, to be removed by the caller.
+/// Adds the channels, runs the stream to its end and reports. The
+/// channels it added are left in `added`, for the caller to remove.
 async fn measure(
     context: &Context,
     link: &crate::link::Link,
     args: &Args,
-) -> Result<(Value, Vec<hugin_types::ChannelId>), String> {
+    added: &mut Vec<hugin_types::ChannelId>,
+) -> Result<Value, String> {
     let default = [BenchChannel {
         freq_hz: 7_200_000.0,
         demod: "am".into(),
     }];
-    let wanted = args.channels.as_deref().unwrap_or(&default);
-    let mut added = Vec::new();
-    for wanted in wanted {
-        match channel::add(link, wanted.freq_hz, &wanted.demod).await {
-            Ok(channel) => added.push(channel.id),
-            Err(err) => {
-                for id in added {
-                    let _ = link.command(Command::RemoveChannel(id)).await;
-                }
-                return Err(err);
-            }
-        }
+    for wanted in args.channels.as_deref().unwrap_or(&default) {
+        added.push(channel::add(link, wanted.freq_hz, &wanted.demod).await?.id);
     }
 
-    let result = run_to_the_end(context, link).await;
-    match result {
-        Ok(mut report) => {
-            let (state, _) = link.state().await?;
-            report["channels"] = json!(state.channels.len());
-            Ok((report, added))
-        }
-        Err(err) => {
-            for id in added {
-                let _ = link.command(Command::RemoveChannel(id)).await;
-            }
-            Err(err)
-        }
-    }
+    let mut report = run_to_the_end(context, link).await?;
+    let (state, _) = link.state().await?;
+    report["channels"] = json!(state.channels.len());
+    Ok(report)
 }
 
 async fn run_to_the_end(context: &Context, link: &crate::link::Link) -> Result<Value, String> {

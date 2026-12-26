@@ -2,8 +2,7 @@
 
 use std::path::Path;
 
-/// Samples per second of all audio the engine sends.
-pub const SAMPLE_RATE: u32 = 48_000;
+pub use hugin_proto::AUDIO_SAMPLE_RATE as SAMPLE_RATE;
 
 /// Appends the samples of a PCM16 audio frame to `out`: 16-bit
 /// little-endian, mono, scaled to ±1.

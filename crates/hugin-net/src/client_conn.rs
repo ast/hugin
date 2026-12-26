@@ -1,5 +1,4 @@
 use crate::frame_reader::BoxedRead;
-use crate::link::CLOSED_BY_US;
 use crate::quic_config::{HANDSHAKE_TIMEOUT, quic, transport};
 use crate::{Identity, Link, NetError, PublicKey, Trust, tls};
 use futures_util::stream::FuturesUnordered;
@@ -255,9 +254,8 @@ async fn read_streams(connection: quinn::Connection, incoming: Incoming) {
 /// would have lost them on the way.
 async fn read_datagrams(connection: quinn::Connection, incoming: Incoming) {
     while let Ok(datagram) = connection.read_datagram().await {
-        if let Ok(frame) = Frame::from_datagram(datagram) {
+        if let Ok(frame) = Frame::from_body(datagram) {
             let _ = incoming.try_send(Ok(frame));
         }
     }
-    let _ = CLOSED_BY_US;
 }

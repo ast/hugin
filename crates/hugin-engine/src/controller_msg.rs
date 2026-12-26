@@ -1,5 +1,5 @@
 use crate::{AudioPacket, Joined};
-use hugin_proto::{Access, ClientMsg, Command, ServerMsg};
+use hugin_proto::{Access, Command, ServerMsg};
 use hugin_types::{ChannelId, ClientId};
 use std::sync::Arc;
 use tokio::sync::{broadcast, mpsc, oneshot};
@@ -13,9 +13,16 @@ pub(crate) enum ControllerMsg {
         direct: mpsc::Sender<ServerMsg>,
         reply: oneshot::Sender<Joined>,
     },
-    Client {
+    /// A client's command, answered with a `CmdResult` of the same `req`.
+    Cmd {
         client: ClientId,
-        msg: ClientMsg,
+        req: u32,
+        cmd: Command,
+    },
+    /// A client asks for the statistics, answered with `Stats`.
+    Stats {
+        client: ClientId,
+        req: u32,
     },
     Leave {
         client: ClientId,

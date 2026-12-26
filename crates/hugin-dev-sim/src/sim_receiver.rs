@@ -1,13 +1,12 @@
 use crate::{Generator, Scene};
-use hugin_device::{Capabilities, DeviceError, IqSink, Receiver, SourceEvent};
+use hugin_device::{Capabilities, DeviceError, IqSink, Receiver, SourceEvent, parse_arg};
 use hugin_types::{DeviceArgs, ParamDesc, ParamFlags, ParamKind, ParamValue};
-use std::str::FromStr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-/// The rates of an Airspy HF+, an RTL-SDR and an Airspy R2, so that the
+/// The rates of an Airspy HF+, an RTL-SDR, an Airspy R2 and a Mini, so that the
 /// engine can be loaded as each would load it.
 const SAMPLE_RATES: [f64; 7] = [
     192_000.0,
@@ -70,14 +69,14 @@ impl SimReceiver {
         for (key, value) in &args.args {
             match key.as_str() {
                 "rate" => {
-                    receiver.set_sample_rate(parse(key, value)?)?;
+                    receiver.set_sample_rate(parse_arg(key, value)?)?;
                 }
                 "center" => {
-                    receiver.set_center(parse(key, value)?)?;
+                    receiver.set_center(parse_arg(key, value)?)?;
                 }
-                "realtime" => receiver.realtime = parse(key, value)?,
-                "samples" => receiver.limit = Some(parse(key, value)?),
-                "seed" => receiver.seed = parse(key, value)?,
+                "realtime" => receiver.realtime = parse_arg(key, value)?,
+                "samples" => receiver.limit = Some(parse_arg(key, value)?),
+                "seed" => receiver.seed = parse_arg(key, value)?,
                 _ => {
                     return Err(DeviceError::InvalidArg {
                         key: key.clone(),
@@ -107,20 +106,12 @@ impl SimReceiver {
     }
 }
 
-fn parse<T: FromStr>(key: &str, value: &str) -> Result<T, DeviceError> {
-    value.parse().map_err(|_| DeviceError::InvalidArg {
-        key: key.to_string(),
-        reason: format!("cannot parse '{value}'"),
-    })
-}
-
 impl Receiver for SimReceiver {
     fn capabilities(&self) -> Capabilities {
         Capabilities {
             freq_ranges: vec![FREQ_RANGE],
             sample_rates: SAMPLE_RATES.to_vec(),
             realtime: self.realtime,
-            tunable: true,
         }
     }
 

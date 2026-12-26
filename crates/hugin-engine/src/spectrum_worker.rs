@@ -127,7 +127,7 @@ fn run(
                     return;
                 }
             };
-            let analyzer = Analyzer::with_window(size, rate as f32, window(config.window));
+            let analyzer = Analyzer::new(size, window(config.window));
             for_rate = Some(ForRate {
                 rate,
                 hop,
@@ -161,7 +161,7 @@ fn run(
                 discontinuity = true;
                 return;
             };
-            analyzer.process_power(samples, &mut power);
+            analyzer.process(samples, &mut power);
             // An error only means that no client is connected.
             let _ = rows.send(Arc::new(SpectrumRow {
                 t: StreamTime::from_samples(start, rate),

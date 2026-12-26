@@ -45,13 +45,6 @@ impl Bookmarks {
         &self.stations
     }
 
-    /// The bookmark at a frequency.
-    pub fn at(&self, freq_hz: f64) -> Option<&Station> {
-        self.stations
-            .iter()
-            .find(|station| (station.freq_hz - freq_hz).abs() < SAME_HZ)
-    }
-
     /// Adds a bookmark, in place of one already at its frequency.
     pub fn add(&mut self, mut station: Station) {
         station.kind = Kind::Bookmark;
@@ -126,7 +119,7 @@ mod tests {
         bookmarks.add(station(7_100_000.0, "first"));
         bookmarks.add(station(7_100_000.2, "second"));
         assert_eq!(bookmarks.stations().len(), 1);
-        assert_eq!(bookmarks.at(7_100_000.0).unwrap().name, "second");
+        assert_eq!(bookmarks.stations()[0].name, "second");
         assert!(bookmarks.remove(7_100_000.0));
         assert!(!bookmarks.remove(7_100_000.0));
     }

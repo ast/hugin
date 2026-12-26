@@ -1,8 +1,6 @@
+use crate::channel_filter::ChannelFilter;
 use crate::setting::{Setting, preset};
 use crate::shape::Shape;
-use crate::{FILTER_ATTENUATION_DB, FILTER_FADE_S};
-use hugin_dsp::design::kaiser::kaiser_bandpass;
-use hugin_dsp::{ComplexFir, Stage};
 use hugin_plugin_api::{DemodInfo, Demodulator, PluginError};
 use hugin_types::{FilterPreset, ParamDesc, ParamRole, ParamValue};
 use num_complex::Complex32;
@@ -10,7 +8,6 @@ use num_complex::Complex32;
 const RATE: u32 = 12_000;
 /// Width of the filter's edges for a sharp, normal and soft shape, in Hz.
 const TRANSITION_HZ: [f64; 3] = [100.0, 200.0, 400.0];
-const FADE: usize = (RATE as f64 * FILTER_FADE_S) as usize;
 const LOW_CUT: Setting = Setting {
     id: "low_cut",
     label: "Low cut",
@@ -37,9 +34,7 @@ pub struct Ssb {
     upper: bool,
     low_cut: f64,
     high_cut: f64,
-    shape: Shape,
-    filter: ComplexFir,
-    filtered: Vec<Complex32>,
+    filter: ChannelFilter,
 }
 
 impl Ssb {
@@ -63,37 +58,23 @@ impl Ssb {
     }
 
     fn new(upper: bool) -> Ssb {
-        let mut ssb = Ssb {
+        let edges = edges(upper, LOW_CUT.default, HIGH_CUT.default);
+        Ssb {
             upper,
             low_cut: LOW_CUT.default,
             high_cut: HIGH_CUT.default,
-            shape: Shape::default(),
-            filter: ComplexFir::new(vec![Complex32::new(1.0, 0.0)]),
-            filtered: Vec::new(),
-        };
-        ssb.filter = ComplexFir::new(ssb.taps());
-        ssb
-    }
-
-    fn edges(&self) -> (f64, f64) {
-        if self.upper {
-            (self.low_cut, self.high_cut)
-        } else {
-            (-self.high_cut, -self.low_cut)
+            filter: ChannelFilter::new(RATE, TRANSITION_HZ, edges),
         }
     }
+}
 
-    /// The filter for the current settings. Its length, and with it its
-    /// delay, depends on the shape alone.
-    fn taps(&self) -> Vec<Complex32> {
-        let (lo, hi) = self.edges();
-        kaiser_bandpass(
-            RATE as f64,
-            lo,
-            hi,
-            self.shape.pick(TRANSITION_HZ),
-            FILTER_ATTENUATION_DB,
-        )
+/// The edges of the sideband between two audio frequencies: above the
+/// carrier, or mirrored below it.
+fn edges(upper: bool, low_cut: f64, high_cut: f64) -> (f64, f64) {
+    if upper {
+        (low_cut, high_cut)
+    } else {
+        (-high_cut, -low_cut)
     }
 }
 
@@ -106,7 +87,7 @@ impl Demodulator for Ssb {
         vec![
             LOW_CUT.describe(self.low_cut),
             HIGH_CUT.describe(self.high_cut),
-            self.shape.describe(),
+            self.filter.describe_shape(),
         ]
     }
 
@@ -128,38 +109,35 @@ impl Demodulator for Ssb {
     fn set_param(&mut self, id: &str, value: &ParamValue) -> Result<ParamValue, PluginError> {
         let set = if id == LOW_CUT.id {
             self.low_cut = LOW_CUT.accept(value)?;
-            ParamValue::Float(self.low_cut)
+            self.low_cut
         } else if id == HIGH_CUT.id {
             self.high_cut = HIGH_CUT.accept(value)?;
-            ParamValue::Float(self.high_cut)
+            self.high_cut
         } else if id == Shape::ID {
-            self.shape = Shape::accept(value)?;
-            self.shape.param_value()
+            return self.filter.set_shape(value);
         } else {
             return Err(PluginError::UnknownParam(id.into()));
         };
-        self.filter.set_taps(self.taps(), FADE);
-        Ok(set)
+        self.filter
+            .set_edges_hz(edges(self.upper, self.low_cut, self.high_cut));
+        Ok(ParamValue::Float(set))
     }
 
     fn passband(&self) -> (f32, f32) {
-        let (lo, hi) = self.edges();
+        let (lo, hi) = self.filter.edges_hz();
         (lo as f32, hi as f32)
     }
 
     fn process(&mut self, iq: &[Complex32], audio: &mut Vec<f32>) {
-        self.filtered.clear();
-        self.filter.process(iq, &mut self.filtered);
         // With the other sideband filtered away, the real part is the audio.
-        audio.extend(self.filtered.iter().map(|z| z.re));
+        audio.extend(self.filter.process(iq).iter().map(|z| z.re));
     }
 
     fn level(&self) -> Option<f32> {
-        crate::mean_power(&self.filtered)
+        self.filter.level()
     }
 
     fn reset(&mut self) {
-        self.filtered.clear();
         self.filter.reset();
     }
 
@@ -173,7 +151,7 @@ impl Demodulator for Ssb {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testutil::{level_db, tones};
+    use hugin_testsig::{level_db, tones};
 
     fn demodulate(mut ssb: Ssb, iq_tones: &[(f64, f64)]) -> Vec<f32> {
         let iq = tones(iq_tones, RATE as f64, 12_000);

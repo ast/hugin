@@ -291,22 +291,25 @@ not depend on it. It fetches two things:
 - `hugin-dsp` — filters, mixer, half-band decimator, resampler, `Ddc`, FFT `Analyzer`.
   Block stages implement `Stage` (slice in, append to `Vec` out). Filter design
   is in `design/`: Kaiser windows, and equiripple (Remez) for the half-bands.
-- `hugin-testsig` — test signal generators.
-- `hugin-device` — `Driver` / `Receiver` / `IqSink` traits for receiver backends.
+- `hugin-testsig` — tones and their measurement, for the tests of the DSP crates.
+- `hugin-device` — `Driver` / `Receiver` / `IqSink` traits for receiver backends,
+  and what the backends share: `OpenArgs` (`serial`, `rate`, `center`), `nearest_in`.
 - `hugin-dev-sim` — simulated receiver with a scene of test signals.
 - `hugin-dev-airspyhf` — Airspy HF+ through libairspyhf (hand-written FFI, pkg-config).
 - `hugin-dev-airspy` — Airspy R2 and Mini through libairspy, likewise. The
   library hands over complex floats; `Gain` (one setting, or stage by
   stage) is worked out apart from the device, with tests.
 - `hugin-plugin-api` — `Demodulator` trait and the plugin `Registry`.
-- `hugin-demod` — AM, USB, LSB and CW demodulators, each with its channel filter,
-  a `shape` setting (sharp/normal/soft) and filter presets.
+- `hugin-demod` — AM, USB, LSB and CW demodulators. They share one
+  `ChannelFilter` (edges, a `shape` setting sharp/normal/soft, the level
+  after it); each has its filter presets.
 - `hugin-plugins` — `registry()`: the plugins compiled into this build.
 - `hugin-engine` — engine library: controller thread, IQ frame fan-out, spectrum
   thread, one worker thread per channel, socket server.
 - `hugind` — daemon binary.
 - `hugin-client` — client connection library, no GTK. Feature `playback` adds
-  the jitter-buffered sound-card output (cpal) and Opus decoding. `Reconnect`
+  the jitter-buffered sound-card output (cpal) and Opus decoding; `Player`
+  is the whole way from an audio packet to the sound card. `Reconnect`
   keeps a client with its engine; feature `discovery` finds engines by the
   names they announce (`EngineRef`, `Discovery`).
 - `hugin-gtk` — GTK4 client: OpenGL spectrum and waterfall in a `GtkGLArea`,
@@ -317,11 +320,14 @@ not depend on it. It fetches two things:
   subclasses (`SpectrumView`, `TopBar`, `SidePanel` and its sections,
   `StatusBar`) that report what the user does as action enums through a
   callback and know nothing of the engine; `Session` holds the engine state
-  and sends commands, without widgets; `Window` connects the two.
+  and sends commands, without widgets; `Window` connects the two
+  (`window/`: `perform`, `fetch`, `trust`). The thread that talks to the
+  engine is `net/` (`Worker`).
   `DisplaySettings` (scales, split, decay) is saved in
   `~/.config/hugin/gtk.toml`. How the display is drawn is under
   "Drawing the display" below.
-- `hugin-ctl` — CLI client for debugging, scripting and tests.
+- `hugin-ctl` — CLI client for debugging, scripting and tests: one file
+  per subcommand, `Engine` for the connection they share.
   `hugin-ctl bandplan at HZ | list | export DIR | check FILE |
   import-sdrpp FILE` looks things up in the band plan without an engine;
   `hugin-ctl data update | status` fetches the broadcast schedules and
@@ -382,7 +388,8 @@ More crates are added per milestone (further hardware backends, decoders).
 - Audio is placed by the stream time each packet carries
   (`AudioTimeline`): lost packets are concealed by the decoder, late ones
   are not played. The cushion before the sound card follows the measured
-  jitter (`JitterMeter`), 120 to 400 ms.
+  jitter (`JitterMeter`), 120 to 400 ms. What audio is (48 kHz, 20 ms
+  packets) is written once, in `hugin_proto::audio_format`.
 - Tests: the engine's integration tests run over both transports
   (`tests/support/test_engine.rs`, `both`); `tests/impaired.rs` puts a
   lossy relay between (`hugin_net::testing::Relay`, seeded). Their clients

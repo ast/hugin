@@ -1,6 +1,6 @@
+use crate::user_dir::user_dir;
 use crate::{Grant, NetError, PublicKey};
 use hugin_proto::Access;
-use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -48,12 +48,12 @@ impl AuthorizedKeys {
     }
 
     /// Where a user's list is kept: `~/.config/hugin/authorized_keys`.
-    /// `None` for one without a home: there is then no place that is
-    /// surely its own, and the list must be named.
+    /// `None` for one without a home: the list must then be named.
     pub fn default_path() -> Option<PathBuf> {
-        default_path_in(
-            std::env::var_os("XDG_CONFIG_HOME"),
-            std::env::var_os("HOME"),
+        Some(
+            user_dir("XDG_CONFIG_HOME", ".config")?
+                .join("hugin")
+                .join("authorized_keys"),
         )
     }
 
@@ -99,18 +99,6 @@ impl AuthorizedKeys {
         let (_, grant) = list.entries.iter().rev().find(|(known, _)| known == key)?;
         Some(grant.clone())
     }
-}
-
-fn default_path_in(xdg_config: Option<OsString>, home: Option<OsString>) -> Option<PathBuf> {
-    let config = xdg_config
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .or_else(|| {
-            home.map(PathBuf::from)
-                .filter(|path| path.is_absolute())
-                .map(|home| home.join(".config"))
-        })?;
-    Some(config.join("hugin").join("authorized_keys"))
 }
 
 /// What stands in the file; nothing, if it is not there.
@@ -323,20 +311,6 @@ mod tests {
             120,
         );
         assert_eq!(keys.grant(&guest).unwrap().access, Access::Listen);
-    }
-
-    #[test]
-    fn without_a_home_there_is_no_place_to_look_by_default() {
-        assert_eq!(default_path_in(None, None), None);
-        assert_eq!(default_path_in(Some("relative".into()), None), None);
-        assert_eq!(
-            default_path_in(None, Some("/home/me".into())),
-            Some(PathBuf::from("/home/me/.config/hugin/authorized_keys"))
-        );
-        assert_eq!(
-            default_path_in(Some("/etc/xdg".into()), Some("/home/me".into())),
-            Some(PathBuf::from("/etc/xdg/hugin/authorized_keys"))
-        );
     }
 
     #[test]

@@ -1,11 +1,13 @@
-use crate::{Known, NetError, PublicKey};
+use crate::user_dir::user_dir;
+use crate::{NetError, PublicKey};
 use std::fs;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 /// The engines a client has met, each with the key it showed: one
-/// `HOST:PORT ed25519 BASE64` per line, as ssh keeps its known hosts.
+/// `ENGINE ed25519 BASE64` per line, as ssh keeps its known hosts, where
+/// the engine is `HOST:PORT` or `name:NAME`.
 /// The user may edit the file; the program only ever adds a line.
 #[derive(Debug)]
 pub struct KnownEngines {
@@ -45,7 +47,7 @@ impl KnownEngines {
             let mut words = line.rsplitn(3, char::is_whitespace);
             let (Some(base64), Some(kind), Some(host)) = (words.next(), words.next(), words.next())
             else {
-                return Err(bad("expected 'HOST:PORT ed25519 BASE64'".into()));
+                return Err(bad("expected 'ENGINE ed25519 BASE64'".into()));
             };
             let key = format!("{kind} {base64}")
                 .parse()
@@ -59,16 +61,16 @@ impl KnownEngines {
     }
 
     /// Where a user's list is kept: `~/.config/hugin/known_engines`.
-    pub fn default_path() -> PathBuf {
-        let config = std::env::var_os("XDG_CONFIG_HOME")
-            .map(PathBuf::from)
-            .filter(|path| path.is_absolute())
-            .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
-            .unwrap_or_else(std::env::temp_dir);
-        config.join("hugin").join("known_engines")
+    /// `None` for one without a home.
+    pub fn default_path() -> Option<PathBuf> {
+        Some(
+            user_dir("XDG_CONFIG_HOME", ".config")?
+                .join("hugin")
+                .join("known_engines"),
+        )
     }
 
-    /// The key remembered for an address. The last line for it is the
+    /// The key remembered for an engine. The last line for it is the
     /// one that counts.
     pub fn pinned(&self, host: &str) -> Option<PublicKey> {
         let (_, key) = self.entries.iter().rev().find(|(known, _)| known == host)?;
@@ -97,14 +99,6 @@ impl KnownEngines {
             }
         }
         hosts
-    }
-
-    pub fn check(&self, host: &str, key: &PublicKey) -> Known {
-        match self.pinned(host).as_ref() {
-            None => Known::New,
-            Some(pinned) if pinned == key => Known::Same,
-            Some(pinned) => Known::Changed { pinned: *pinned },
-        }
     }
 
     /// Remembers an engine's key, here and in the file.
@@ -149,27 +143,23 @@ impl KnownEngines {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Known, PublicKey};
+    use crate::PublicKey;
 
     #[test]
-    fn an_engine_is_new_then_the_same_then_changed() {
+    fn an_engine_is_new_until_its_key_is_remembered() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config").join("known_engines");
-        let (key, other) = (PublicKey([1; 32]), PublicKey([2; 32]));
+        let key = PublicKey([1; 32]);
 
         let mut known = KnownEngines::load(&path).unwrap();
-        assert_eq!(known.check("shack.local:7373", &key), Known::New);
+        assert_eq!(known.pinned("shack.local:7373"), None);
         known.pin("shack.local:7373", &key).unwrap();
-        assert_eq!(known.check("shack.local:7373", &key), Known::Same);
+        assert_eq!(known.pinned("shack.local:7373"), Some(key));
 
         let reloaded = KnownEngines::load(&path).unwrap();
-        assert_eq!(reloaded.check("shack.local:7373", &key), Known::Same);
-        assert_eq!(
-            reloaded.check("shack.local:7373", &other),
-            Known::Changed { pinned: key }
-        );
+        assert_eq!(reloaded.pinned("shack.local:7373"), Some(key));
         // Another address is another entry, whatever the key.
-        assert_eq!(reloaded.check("10.0.0.1:7373", &key), Known::New);
+        assert_eq!(reloaded.pinned("10.0.0.1:7373"), None);
         assert_eq!(reloaded.hosts(), ["shack.local:7373"]);
     }
 
@@ -183,7 +173,7 @@ mod tests {
         let mut known = KnownEngines::load(&path).unwrap();
         known.pin(&label, &key).unwrap();
         let reloaded = KnownEngines::load(&path).unwrap();
-        assert_eq!(reloaded.check(&label, &key), Known::Same);
+        assert_eq!(reloaded.pinned(&label), Some(key));
         assert_eq!(KnownEngines::name_of(&label), Some("bench test"));
         assert_eq!(KnownEngines::name_of("10.0.0.1:7373"), None);
     }
@@ -197,8 +187,8 @@ mod tests {
         let mut known = KnownEngines::load(&path).unwrap();
         known.pin("new:7373", &new).unwrap();
         let reloaded = KnownEngines::load(&path).unwrap();
-        assert_eq!(reloaded.check("old:7373", &old), Known::Same);
-        assert_eq!(reloaded.check("new:7373", &new), Known::Same);
+        assert_eq!(reloaded.pinned("old:7373"), Some(old));
+        assert_eq!(reloaded.pinned("new:7373"), Some(new));
     }
 
     #[test]

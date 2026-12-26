@@ -470,8 +470,8 @@ async fn the_link_to_an_engine_is_measured_where_there_is_one() {
     let mut registry = Registry::with_local(vec![("far".into(), endpoint)], nowhere);
     // A key and a memory of the test's own, not the user's.
     registry.set_net(hugin_client::NetConfig {
-        identity: bench.dir.path().join("identity.key"),
-        known_engines: bench.dir.path().join("known_engines"),
+        identity: Some(bench.dir.path().join("identity.key")),
+        known_engines: Some(bench.dir.path().join("known_engines")),
         accept_new: true,
     });
     let toolbox = Toolbox::new(Context::new(std::sync::Arc::new(registry)));

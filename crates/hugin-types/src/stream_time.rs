@@ -4,7 +4,7 @@ use std::ops::{Add, Sub};
 /// Time on the sample clock, in microseconds since the start of the stream.
 ///
 /// Derived from the sample index (`seq / sample_rate`), never from the wall
-/// clock at processing time. A `TimeAnchor` relates it to UTC.
+/// clock at processing time.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default, Serialize, Deserialize,
 )]

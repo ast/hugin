@@ -23,7 +23,7 @@ hear what a change does: each has `at_s` and one of `param`+`value`, `preset`, `
 1000 Hz; its sideband signals at 7120000 (LSB) and 7180000 (USB) carry 700 and 1900 Hz.";
 
 /// Microseconds of stream time from one audio packet to the next.
-const PACKET_US: u64 = 20_000;
+const PACKET_US: u64 = hugin_proto::AUDIO_PACKET_US;
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -218,7 +218,7 @@ pub async fn run(context: &Context, args: Args) -> Result<Value, String> {
         "click_count": stats.clicks.len(),
         "packets": {
             "received": packets,
-            "expected": (duration.as_secs_f64() * 50.0).round() as u64,
+            "expected": (duration.as_secs_f64() * 1e6 / PACKET_US as f64).round() as u64,
             "flagged_discontinuous": flagged,
             "gaps_in_time_stamps": time_gaps,
             "arrival_interval_ms": jitter.map(|jitter| json!({

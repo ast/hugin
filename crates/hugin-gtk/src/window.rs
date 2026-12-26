@@ -23,7 +23,7 @@ use gtk::prelude::*;
 use gtk::{gdk, glib};
 use hugin_bandplan::{Plan, UtcTime};
 use hugin_client::{AudioOutput, EngineRef, FoundEngine};
-use hugin_data::{EibiCache, Fetched, SwpcCache};
+use hugin_data::SwpcCache;
 use hugin_net::KnownEngines;
 use hugin_prop::{Report, SpaceWeather};
 use hugin_proto::{AudioCodec, ChannelStatus, Endpoint, WindowKind};
@@ -43,15 +43,26 @@ const FIT_AFTER_ROWS: u32 = 25;
 /// How long settings wait for further changes before they are written.
 const SAVE_DELAY: Duration = Duration::from_millis(500);
 
+mod fetch;
 mod perform;
+mod trust;
 
-/// Seconds to wait after a fetch that failed before trying again.
-const WEATHER_RETRY_S: i64 = 600;
+use fetch::{Fetch, FetchOutcome};
+use trust::EngineQuestion;
 
-/// How a fetch in the background went.
-enum FetchOutcome {
-    Schedules(Result<Fetched, String>),
-    Weather(Result<SpaceWeather, String>),
+/// The audio codec to ask for: the one named, else Opus over a network,
+/// where packets are lost and bandwidth is not free. Kept when another
+/// engine is chosen later.
+fn choose_codec(args: &Args, engine: &EngineRef) -> AudioCodec {
+    let opus = AudioCodec::Opus {
+        bitrate: OPUS_BITRATE,
+    };
+    match args.codec {
+        Some(Codec::Pcm) => AudioCodec::Pcm16,
+        Some(Codec::Opus) => opus,
+        None if !matches!(engine, EngineRef::At(Endpoint::Unix(_))) => opus,
+        None => AudioCodec::Pcm16,
+    }
 }
 
 pub struct Window {
@@ -62,14 +73,9 @@ pub struct Window {
     bindings: Vec<Binding>,
     /// What is said over the display when it has nothing to show.
     notice: Notice,
-    /// The question about an engine met for the first time that is
-    /// waiting for its answer, by its number; and how many were asked.
-    asking: Rc<Cell<Option<u32>>>,
-    asked: Cell<u32>,
-    /// The fingerprint that question shows.
-    asking_about: RefCell<Option<String>>,
-    /// Takes the question off the screen when it is answered elsewhere.
-    question: RefCell<Option<gtk::gio::Cancellable>>,
+    /// The question about an engine met for the first time, while it
+    /// waits for its answer.
+    question: RefCell<Option<EngineQuestion>>,
     /// The windows beside the main one, while they are up: the keys,
     /// and what the program is.
     shortcuts: glib::WeakRef<gtk::Window>,
@@ -91,18 +97,10 @@ pub struct Window {
     plan: RefCell<Rc<Plan>>,
     /// Where a fetch in the background reports how it went.
     fetched: async_channel::Sender<FetchOutcome>,
-    /// A fetch of the schedules is under way.
-    fetching: Cell<bool>,
-    /// A fetch of the space weather is under way, and when one was last
-    /// begun.
-    fetching_weather: Cell<bool>,
-    weather_tried_at: Cell<i64>,
-    /// When a fetch of the schedules was last begun.
-    schedules_tried_at: Cell<i64>,
-    /// Why the last fetch of the schedules, and of the space weather,
-    /// failed; empty if it did not.
-    schedules_problem: RefCell<String>,
-    weather_problem: RefCell<String>,
+    /// How the fetching of the broadcast schedules stands, and that of
+    /// the space weather.
+    schedules: Fetch,
+    space_weather: Fetch,
     /// How the last fetch went, while the status line still says so.
     data_note: RefCell<Option<DataNote>>,
     /// The space weather and when it was fetched, if it has been.
@@ -118,7 +116,8 @@ pub struct Window {
     save_pending: Cell<bool>,
     /// Requests to the network thread itself.
     to_net: mpsc::UnboundedSender<NetRequest>,
-    /// The engine connected to or waited for, as the user gave it.
+    /// The engine connected to or waited for, as the `engine` action
+    /// names it.
     engine: RefCell<String>,
     /// Keeps the sound card open.
     _audio: Option<AudioOutput>,
@@ -132,20 +131,9 @@ impl Window {
             .clone()
             .unwrap_or_else(|| EngineRef::At(Endpoint::default_unix()));
 
+        let codec = choose_codec(&args, &engine);
         // Sound card, unless told otherwise. Without one the display still
         // works.
-        let codec = match args.codec {
-            Some(Codec::Pcm) => AudioCodec::Pcm16,
-            Some(Codec::Opus) => AudioCodec::Opus {
-                bitrate: OPUS_BITRATE,
-            },
-            // Over a network, where packets are lost and bandwidth is
-            // not free. Kept when another engine is chosen later.
-            None if !matches!(engine, EngineRef::At(Endpoint::Unix(_))) => AudioCodec::Opus {
-                bitrate: OPUS_BITRATE,
-            },
-            None => AudioCodec::Pcm16,
-        };
         let audio = if args.no_audio {
             None
         } else {
@@ -158,7 +146,7 @@ impl Window {
             sink.set_volume(volume_gain(args.volume));
         }
         let playback = sink.clone().map(|sink| Playback { sink, codec });
-        let engine_text = engine.to_string();
+        let engine_text = engine.text();
         let (to_engine, to_net, ui_events) = net::spawn(engine, playback);
 
         let settings_path = Settings::path();
@@ -174,9 +162,6 @@ impl Window {
             actions: OnceCell::new(),
             bindings,
             notice: Notice::new(),
-            asking: Rc::new(Cell::new(None)),
-            asked: Cell::new(0),
-            asking_about: RefCell::new(None),
             question: RefCell::new(None),
             shortcuts: glib::WeakRef::new(),
             about: glib::WeakRef::new(),
@@ -192,12 +177,8 @@ impl Window {
             settings_path,
             plan: RefCell::new(Rc::default()),
             fetched,
-            fetching: Cell::new(false),
-            fetching_weather: Cell::new(false),
-            weather_tried_at: Cell::new(0),
-            schedules_tried_at: Cell::new(0),
-            schedules_problem: RefCell::new(String::new()),
-            weather_problem: RefCell::new(String::new()),
+            schedules: Fetch::default(),
+            space_weather: Fetch::default(),
             data_note: RefCell::new(None),
             weather: Cell::new(SwpcCache::new(&hugin_bandplan::cache_dir()).load()),
             conditions_for: Cell::new((None, 0)),
@@ -210,24 +191,7 @@ impl Window {
             args,
         });
 
-        // What the command line asks for is shown, but only kept if the
-        // user then changes something.
-        let mut display = settings.display;
-        if let Some(reference) = window.args.reference {
-            display.spectrum_ref_db = reference;
-        }
-        if let Some(range) = window.args.range {
-            display.spectrum_range_db = range;
-        }
-        let display = display.normalized();
-        window.view.set_display(display);
-        window.panel.show_display(display);
-        window.view.set_annotations(settings.annotations);
-        window.load_plan();
-        window.panel.set_revealed(settings.panel_revealed);
-        window.panel.set_layout(settings.panel);
-        window.top_bar.show_panel_revealed(settings.panel_revealed);
-        window.top_bar.show_volume(window.volume.get(), false);
+        window.show_settings(settings);
 
         // From here on whatever can be done is an action, carried out by
         // `perform`: for menus, keys, scripts and the controls alike.
@@ -259,50 +223,7 @@ impl Window {
             move |action| window.on_panel(action)
         ));
 
-        // The panel beside the display, as wide as the user has drawn
-        // the line between them; the display takes what a wider or
-        // narrower window gives or takes.
-        let body = gtk::Paned::new(gtk::Orientation::Horizontal);
-        body.set_vexpand(true);
-        body.set_start_child(Some(&window.panel));
-        // Over the display, what there is to say when it shows nothing.
-        let display = gtk::Overlay::new();
-        display.set_child(Some(&window.view));
-        display.add_overlay(window.notice.widget());
-        window.notice.show(Some(&NoticeText {
-            title: "Connecting to the engine…".to_string(),
-            detail: String::new(),
-        }));
-        let (menu, engines_menu) = main_menu::build();
-        window.top_bar.set_menu(&menu);
-        window.list_engines(engines_menu);
-        body.set_end_child(Some(&display));
-        body.set_resize_start_child(false);
-        body.set_shrink_start_child(false);
-        body.set_resize_end_child(true);
-        body.set_shrink_end_child(true);
-        body.set_position(settings.panel.width);
-        body.connect_position_notify(glib::clone!(
-            #[weak]
-            window,
-            move |body| {
-                if window.panel.is_visible() {
-                    let mut settings = window.settings.get();
-                    settings.panel.width = body.position();
-                    window.keep(Settings {
-                        panel: settings.panel.normalized(),
-                        ..settings
-                    });
-                }
-            }
-        ));
-        let layout = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        layout.append(&window.top_bar);
-        layout.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-        layout.append(&body);
-        layout.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-        layout.append(&window.status_bar);
-
+        let layout = window.lay_out(settings.panel.width);
         let toplevel = gtk::ApplicationWindow::builder()
             .application(app)
             .title("Hugin")
@@ -347,7 +268,7 @@ impl Window {
         window.show_conditions();
 
         window.save_periodically();
-        window.watch_audio();
+        window.every_second();
         window.sync_actions();
         toplevel.present();
         // Keys bound to the display work from the start.
@@ -355,11 +276,86 @@ impl Window {
         window
     }
 
+    /// Shows what the settings say. What the command line asks for is
+    /// shown too, but only kept if the user then changes something.
+    fn show_settings(&self, settings: Settings) {
+        let mut display = settings.display;
+        if let Some(reference) = self.args.reference {
+            display.spectrum_ref_db = reference;
+        }
+        if let Some(range) = self.args.range {
+            display.spectrum_range_db = range;
+        }
+        let display = display.normalized();
+        self.view.set_display(display);
+        self.panel.show_display(display);
+        self.view.set_annotations(settings.annotations);
+        self.load_plan();
+        self.panel.set_revealed(settings.panel_revealed);
+        self.panel.set_layout(settings.panel);
+        self.top_bar.show_panel_revealed(settings.panel_revealed);
+        self.top_bar.show_volume(self.volume.get(), false);
+    }
+
+    /// Puts the widgets together: the bar, the panel beside the display
+    /// and the status line.
+    fn lay_out(self: &Rc<Self>, panel_width: i32) -> gtk::Box {
+        let window = self;
+        // The panel beside the display, as wide as the user has drawn
+        // the line between them; the display takes what a wider or
+        // narrower window gives or takes.
+        let body = gtk::Paned::new(gtk::Orientation::Horizontal);
+        body.set_vexpand(true);
+        body.set_start_child(Some(&window.panel));
+        // Over the display, what there is to say when it shows nothing.
+        let display = gtk::Overlay::new();
+        display.set_child(Some(&window.view));
+        display.add_overlay(window.notice.widget());
+        window.notice.show(Some(&NoticeText {
+            title: "Connecting to the engine…".to_string(),
+            detail: String::new(),
+        }));
+        let (menu, engines_menu) = main_menu::build();
+        window.top_bar.set_menu(&menu);
+        window.list_engines(engines_menu);
+        body.set_end_child(Some(&display));
+        body.set_resize_start_child(false);
+        body.set_shrink_start_child(false);
+        body.set_resize_end_child(true);
+        body.set_shrink_end_child(true);
+        body.set_position(panel_width);
+        body.connect_position_notify(glib::clone!(
+            #[weak]
+            window,
+            move |body| {
+                if window.panel.is_visible() {
+                    let mut settings = window.settings.get();
+                    settings.panel.width = body.position();
+                    window.keep(Settings {
+                        panel: settings.panel.normalized(),
+                        ..settings
+                    });
+                }
+            }
+        ));
+        let layout = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        layout.append(&window.top_bar);
+        layout.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        layout.append(&body);
+        layout.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        layout.append(&window.status_bar);
+        layout
+    }
+
     fn on_event(&self, event: UiEvent) {
         match event {
             UiEvent::Connected(welcome) => {
-                self.session
-                    .connected(*welcome, self.args.mode.as_deref(), self.args.tune);
+                let tune =
+                    self.session
+                        .connected(*welcome, self.args.mode.as_deref(), self.args.tune);
+                if let Some(freq_hz) = tune {
+                    self.tune_to(freq_hz);
+                }
                 self.refresh();
                 // Asked for anew on every connection: a subscription
                 // ends with the connection it was made on.
@@ -415,37 +411,11 @@ impl Window {
     /// network, by their names. Nothing is looked for when the program
     /// was started with --offline.
     fn list_engines(self: &Rc<Self>, menu: gtk::gio::Menu) {
-        let known = KnownEngines::load(&KnownEngines::default_path())
+        let known = KnownEngines::default_path()
+            .and_then(|path| KnownEngines::load(&path).ok())
             .map(|known| known.hosts())
             .unwrap_or_default();
-        let listed = move |found: &[FoundEngine]| -> Vec<(String, String)> {
-            let mut engines: Vec<(String, String)> = found
-                .iter()
-                .map(|engine| (engine.name.clone(), engine.name.clone()))
-                .collect();
-            engines.sort();
-            for addr in &known {
-                // One remembered by its name is asked for by it.
-                if let Some(name) = KnownEngines::name_of(addr) {
-                    if !found
-                        .iter()
-                        .any(|engine| engine.name.eq_ignore_ascii_case(name))
-                    {
-                        engines.push((name.to_string(), name.to_string()));
-                    }
-                    continue;
-                }
-                let endpoint = format!("quic:{addr}");
-                // One that is found is listed by its name alone.
-                if !found
-                    .iter()
-                    .any(|engine| engine.endpoint.to_string() == endpoint)
-                {
-                    engines.push((addr.clone(), endpoint));
-                }
-            }
-            engines
-        };
+        let listed = move |found: &[FoundEngine]| main_menu::listed(&known, found);
         main_menu::set_engines(&menu, &listed(&[]));
         if self.args.offline {
             return;
@@ -468,57 +438,10 @@ impl Window {
         });
     }
 
-    /// Asks whether an engine met for the first time is the one meant.
-    /// "Trust" is the action `engine-trust`, which a script may send as
-    /// well; an answer to an older question changes nothing.
-    fn ask_about_engine(&self, engine: &str, fingerprint: &str) {
-        self.question_settled();
-        let asked = self.asked.get() + 1;
-        self.asked.set(asked);
-        self.asking.set(Some(asked));
-        let shown = gtk::gio::Cancellable::new();
-        *self.question.borrow_mut() = Some(shown.clone());
-        *self.asking_about.borrow_mut() = Some(fingerprint.to_string());
-        let dialog = gtk::AlertDialog::builder()
-            .modal(true)
-            .message(format!("Trust the engine {engine}?"))
-            .detail(format!(
-                "It has not been met before. Its key has the fingerprint\n\n{fingerprint}\n\n\
-                 Trust it only if that is the fingerprint the engine gives of itself: \
-                 in its log when it starts, or with “hugin-ctl key show --file” on its \
-                 machine. From then on only the engine with this key is taken for it."
-            ))
-            .buttons(["Cancel", "Trust"])
-            .cancel_button(0)
-            .default_button(0)
-            .build();
-        let parent = self.view.root().and_downcast::<gtk::Window>();
-        let (app, asking) = (self.app.clone(), Rc::clone(&self.asking));
-        let answer = fingerprint.to_variant();
-        dialog.choose(parent.as_ref(), Some(&shown), move |choice| {
-            // Only while this is still the question: an answer to one
-            // about another engine must not be taken for this one.
-            if choice == Ok(1) && asking.get() == Some(asked) {
-                app.activate_action("engine-trust", Some(&answer));
-            }
-        });
-    }
-
-    /// The question about an engine, if one is up, is no longer one:
-    /// it was answered, or another engine was asked for. True if there
-    /// was a question.
-    pub(crate) fn question_settled(&self) -> bool {
-        if let Some(shown) = self.question.borrow_mut().take() {
-            shown.cancel();
-        }
-        self.asking_about.borrow_mut().take();
-        self.asking.take().is_some()
-    }
-
     /// Leaves the engine for another: what is known of the old one is
     /// put away, and the display says which one is waited for.
     pub(crate) fn switch_engine(&self, engine: EngineRef) {
-        *self.engine.borrow_mut() = engine.to_string();
+        *self.engine.borrow_mut() = engine.text();
         self.question_settled();
         self.top_bar.show_level(None);
         // What stopped the last connection does not stop this one.
@@ -606,52 +529,6 @@ impl Window {
             .or(self.session.state().location)
     }
 
-    /// Why nothing is fetched at all, if that is so.
-    fn why_nothing_is_fetched(&self) -> Option<&'static str> {
-        if self.args.offline {
-            Some("Started with --offline: nothing is fetched.")
-        } else if !self.settings.get().fetch {
-            Some("Fetching is switched off (fetch = false in gtk.toml).")
-        } else {
-            None
-        }
-    }
-
-    /// Why the space weather is missing or old, if there is something to
-    /// say of that.
-    fn why_no_weather(&self) -> String {
-        let problem = self.weather_problem.borrow();
-        match self.why_nothing_is_fetched() {
-            Some(why) => why.to_string(),
-            None if problem.is_empty() => String::new(),
-            None => {
-                format!("It could not be fetched, and is tried again every ten minutes: {problem}")
-            }
-        }
-    }
-
-    /// What there is to say of the broadcast schedules, if they are not
-    /// simply there.
-    fn schedules_note(&self) -> String {
-        let cache = EibiCache::new(&hugin_bandplan::cache_dir(), UtcTime::now());
-        let problem = self.schedules_problem.borrow();
-        let at_hand = if cache.path().exists() {
-            "Those at hand are used."
-        } else {
-            "Without them only the band plan's own frequencies are named."
-        };
-        if !problem.is_empty() {
-            format!("The broadcast schedules could not be fetched. {at_hand} ({problem})")
-        } else if !cache.path().exists() {
-            match self.why_nothing_is_fetched() {
-                Some(why) => format!("No broadcast schedules. {why}"),
-                None => String::new(),
-            }
-        } else {
-            String::new()
-        }
-    }
-
     /// Shows the conditions at the receiver as they are now.
     fn show_conditions(&self) {
         let now = UtcTime::now();
@@ -737,137 +614,14 @@ impl Window {
         }
     }
 
-    /// Fetches the space weather in the background, if what is at hand
-    /// is missing or more than half an hour old, or `anyway`. Never when
-    /// started with `--offline`, and not right after a try that failed.
-    pub(super) fn fetch_weather(&self, anyway: bool) {
-        let now = UtcTime::now().0;
-        let cache = SwpcCache::new(&hugin_bandplan::cache_dir());
-        let too_soon = now - self.weather_tried_at.get() < WEATHER_RETRY_S;
-        if self.args.offline
-            || self.fetching_weather.get()
-            || (!anyway && (too_soon || cache.is_fresh()))
-        {
-            return;
-        }
-        self.fetching_weather.set(true);
-        self.weather_tried_at.set(now);
-        self.show_status();
-        let report = self.fetched.clone();
-        std::thread::spawn(move || {
-            let _ = report.send_blocking(FetchOutcome::Weather(cache.update()));
-        });
-    }
-
-    /// Fetches the season's broadcast schedules in the background, if
-    /// those at hand are missing or old, or `anyway`. Never when started
-    /// with `--offline`.
-    pub(super) fn fetch_schedules(&self, anyway: bool) {
-        if self.args.offline {
-            if anyway {
-                self.note_data(DataNote::failed(
-                    "started with --offline: nothing is fetched".to_string(),
-                    UtcTime::now().0,
-                ));
-            }
-            return;
-        }
-        let now = UtcTime::now();
-        let cache = EibiCache::new(&hugin_bandplan::cache_dir(), now);
-        let too_soon = now.0 - self.schedules_tried_at.get() < WEATHER_RETRY_S;
-        if self.fetching.get() || (!anyway && (too_soon || cache.is_fresh())) {
-            return;
-        }
-        self.fetching.set(true);
-        self.schedules_tried_at.set(now.0);
-        self.show_status();
-        let report = self.fetched.clone();
-        std::thread::spawn(move || {
-            let _ = report.send_blocking(FetchOutcome::Schedules(cache.update()));
-        });
-    }
-
-    /// Has the status line say how a fetch went, for a while.
-    fn note_data(&self, note: DataNote) {
-        self.data_note.replace(Some(note));
-        self.show_status();
-    }
-
-    /// Stops saying how a fetch went when it has been said long enough.
-    fn forget_old_data_note(&self) {
-        let now = UtcTime::now().0;
-        let over = self
-            .data_note
-            .borrow()
-            .as_ref()
-            .is_some_and(|note| note.is_over(now));
-        if over {
-            self.data_note.replace(None);
-            self.show_status();
-        }
-    }
-
-    fn on_fetched(&self, outcome: FetchOutcome) {
-        let now = UtcTime::now().0;
-        match outcome {
-            FetchOutcome::Schedules(outcome) => {
-                self.fetching.set(false);
-                self.note_data(match &outcome {
-                    Ok(fetched) => DataNote::done(
-                        format!(
-                            "Broadcast schedules up to date ({} transmissions)",
-                            fetched.stations
-                        ),
-                        now,
-                    ),
-                    Err(reason) => {
-                        DataNote::failed(format!("broadcast schedules not fetched: {reason}"), now)
-                    }
-                });
-                self.schedules_problem
-                    .replace(outcome.as_ref().err().cloned().unwrap_or_default());
-                match outcome {
-                    Ok(fetched) if fetched.changed => {
-                        eprintln!(
-                            "hugin-gtk: fetched the schedules of {} transmissions to {}",
-                            fetched.stations,
-                            fetched.path.display()
-                        );
-                        self.load_plan();
-                    }
-                    Ok(_) => self.show_plan(),
-                    Err(reason) => {
-                        eprintln!("hugin-gtk: no new schedules: {reason}");
-                        self.show_plan();
-                    }
-                }
-            }
-            FetchOutcome::Weather(outcome) => {
-                self.fetching_weather.set(false);
-                self.note_data(match &outcome {
-                    Ok(_) => DataNote::done("Space weather up to date".to_string(), now),
-                    Err(reason) => {
-                        DataNote::failed(format!("space weather not fetched: {reason}"), now)
-                    }
-                });
-                self.weather_problem
-                    .replace(outcome.as_ref().err().cloned().unwrap_or_default());
-                match outcome {
-                    Ok(weather) => self.weather.set(Some((weather, UtcTime::now()))),
-                    Err(reason) => eprintln!("hugin-gtk: no new space weather: {reason}"),
-                }
-                self.show_conditions();
-            }
-        }
-    }
-
     fn show_status(&self) {
         let mut status = self.session.status();
         if let Some(hz) = self.tuned_hz() {
             status.band = self.plan.borrow().describe(hz).replace(" · ", ", ");
         }
         // A fetch under way is told of before how the last one went.
-        status.activity = data_note::fetching(self.fetching.get(), self.fetching_weather.get());
+        status.activity =
+            data_note::fetching(self.schedules.under_way(), self.space_weather.under_way());
         if let Some(note) = &*self.data_note.borrow() {
             if note.problem {
                 status.data_problem = note.text.clone();
@@ -1086,8 +840,13 @@ impl Window {
             ViewAction::Tune(hz) => self.perform(Act::Tune(hz)),
             ViewAction::Band(hz) => self.perform(Act::BandAt(hz)),
             ViewAction::Station { freq_hz, mode } => self.tune_station(freq_hz, mode.as_deref()),
+            // Several notches at once are so many steps on the grid, not
+            // one step of their sum.
             ViewAction::TuneSteps { steps, step_hz } => {
-                self.perform(Act::TuneStep(steps * step_hz as i32))
+                if let Some(to) = self.session.stepped(steps, step_hz) {
+                    self.tune_to(to);
+                }
+                self.refresh();
             }
             // Followed with the pointer, not asked for by name: these are
             // not actions.
@@ -1129,7 +888,10 @@ impl Window {
                     ..settings
                 });
             }
-            PanelAction::DeviceParam(id, value) => self.session.set_device_param(id, value),
+            PanelAction::DeviceParam(id, value) => {
+                self.session.set_device_param(id, value);
+                self.refresh();
+            }
             PanelAction::Mode(id) => self.perform(Act::Mode(id)),
             PanelAction::Preset(index) => {
                 if let Some(preset) = self.session.presets().get(index) {
@@ -1210,10 +972,10 @@ impl Window {
         }
     }
 
-    /// Looks at the sound card once a second, so that the status line
-    /// tells when it fails or the sound breaks up, and at the clock, for
+    /// What is looked at once a second: the sound card, so that the status
+    /// line tells when it fails or the sound breaks up, and the clock, for
     /// what the band plan shows.
-    fn watch_audio(self: &Rc<Self>) {
+    fn every_second(self: &Rc<Self>) {
         glib::timeout_add_seconds_local(
             1,
             glib::clone!(

@@ -1,3 +1,4 @@
+use crate::user_dir::user_dir;
 use crate::{NetError, PublicKey};
 use rustls_pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use std::fs;
@@ -111,15 +112,13 @@ impl Identity {
     }
 
     /// Where a user's key is kept: `~/.local/state/hugin/identity.key`.
-    pub fn default_path() -> PathBuf {
-        let state = std::env::var_os("XDG_STATE_HOME")
-            .map(PathBuf::from)
-            .filter(|path| path.is_absolute())
-            .or_else(|| {
-                std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/state"))
-            })
-            .unwrap_or_else(std::env::temp_dir);
-        state.join("hugin").join("identity.key")
+    /// `None` for one without a home.
+    pub fn default_path() -> Option<PathBuf> {
+        Some(
+            user_dir("XDG_STATE_HOME", ".local/state")?
+                .join("hugin")
+                .join("identity.key"),
+        )
     }
 
     pub fn public_key(&self) -> PublicKey {

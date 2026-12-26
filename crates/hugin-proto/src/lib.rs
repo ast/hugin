@@ -1,7 +1,8 @@
 //! Wire protocol between the engine daemon and its clients.
 //!
 //! A connection starts with a fixed 6-byte preamble in each direction
-//! (`MAGIC` + `PROTO_VERSION`), followed by length-delimited frames. A frame
+//! (`MAGIC` + `PROTO_VERSION`), followed by frames: length-delimited on a
+//! stream, the body alone in a datagram. A frame
 //! is either a control message (`postcard`) or media (a fixed header plus a
 //! raw payload). The client's first frame is `Hello`; the engine answers with
 //! `ServerHello`. After that the client sends `ClientMsg` and the engine sends
@@ -12,6 +13,7 @@
 
 mod access;
 mod audio_codec;
+mod audio_format;
 mod channel_config;
 mod channel_state;
 mod channel_status;
@@ -46,6 +48,7 @@ mod worker_stats;
 
 pub use access::Access;
 pub use audio_codec::AudioCodec;
+pub use audio_format::{AUDIO_PACKET_SAMPLES, AUDIO_PACKET_US, AUDIO_SAMPLE_RATE};
 pub use channel_config::ChannelConfig;
 pub use channel_state::ChannelState;
 pub use channel_status::ChannelStatus;

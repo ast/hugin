@@ -11,6 +11,8 @@ pub enum NetError {
         path: PathBuf,
         source: std::io::Error,
     },
+    #[error("no home directory to keep {0} in")]
+    NoHome(&'static str),
     #[error("{}: not a key hugin can use ({reason})", path.display())]
     BadIdentity { path: PathBuf, reason: String },
     #[error("not a public key: {0}")]

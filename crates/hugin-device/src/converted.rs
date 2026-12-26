@@ -56,12 +56,7 @@ impl Converted {
 
     /// The frequency nearest `hz` that the antenna can be tuned to.
     fn in_range(&self, hz: f64) -> f64 {
-        self.capabilities()
-            .freq_ranges
-            .iter()
-            .map(|&(low, high)| hz.clamp(low, high))
-            .min_by(|a, b| (a - hz).abs().total_cmp(&(b - hz).abs()))
-            .unwrap_or(hz)
+        self.capabilities().nearest(hz).unwrap_or(hz)
     }
 
     /// Takes `lo` out of a device's arguments. What is left is for the
@@ -234,7 +229,6 @@ mod tests {
                 freq_ranges: vec![(24e6, 1800e6)],
                 sample_rates: vec![2.5e6],
                 realtime: true,
-                tunable: true,
             }
         }
         fn sample_rate(&self) -> f64 {

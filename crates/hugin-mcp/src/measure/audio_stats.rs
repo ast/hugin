@@ -1,7 +1,7 @@
 use super::goertzel::{to_db, tone_amplitude};
 
 /// Samples in a block looked at for clicks: 20 ms at 48 kHz, one packet.
-const BLOCK: usize = 960;
+const BLOCK: usize = hugin_proto::AUDIO_PACKET_SAMPLES;
 
 /// A step this many times steeper than the signal's usual steepest counts
 /// as a click.

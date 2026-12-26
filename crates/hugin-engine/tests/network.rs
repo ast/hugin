@@ -10,38 +10,17 @@ use hugin_net::{Identity, PublicKey};
 use hugin_proto::{ClientMsg, Command, Endpoint, ServerMsg, SpectrumSource, StreamSpec, Traces};
 use hugin_types::DeviceArgs;
 use std::time::{Duration, Instant};
-use test_engine::{TestEngine, Transport, both};
-
-async fn next_msg(client: &mut Client) -> ServerMsg {
-    loop {
-        let event = tokio::time::timeout(Duration::from_secs(10), client.recv())
-            .await
-            .expect("timed out waiting for the engine")
-            .expect("protocol error")
-            .expect("engine closed the connection");
-        if let ServerEvent::Msg(msg) = event {
-            return msg;
-        }
-    }
-}
-
-async fn ok(client: &mut Client, cmd: Command) {
-    client.send(&ClientMsg::Cmd { req: 9, cmd }).await.unwrap();
-    loop {
-        if let ServerMsg::CmdResult { req: 9, result } = next_msg(client).await {
-            result.expect("command refused");
-            return;
-        }
-    }
-}
+use test_engine::{TestClient, TestEngine, Transport, both};
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_client_that_stops_reading_holds_nobody_up() {
     both(async |transport| {
         let engine = TestEngine::start(transport, vec![Box::new(SimDriver)]);
         let (mut stalled, _) = engine.connect("stalled").await;
-        ok(&mut stalled, Command::OpenDevice(DeviceArgs::new("sim"))).await;
-        ok(&mut stalled, Command::StartStream).await;
+        stalled
+            .ok(Command::OpenDevice(DeviceArgs::new("sim")))
+            .await;
+        stalled.ok(Command::StartStream).await;
         // Wide rows, as fast as they come: more than any socket buffers
         // for long.
         let spec = StreamSpec::Spectrum {
@@ -63,7 +42,7 @@ async fn a_client_that_stops_reading_holds_nobody_up() {
                 .await
                 .unwrap();
             loop {
-                if let ServerMsg::SubResult { result, .. } = next_msg(&mut stalled).await {
+                if let ServerMsg::SubResult { result, .. } = stalled.next_msg().await {
                     result.expect("subscription refused");
                     break;
                 }
@@ -78,11 +57,11 @@ async fn a_client_that_stops_reading_holds_nobody_up() {
         while started.elapsed() < Duration::from_secs(4) {
             let asked = Instant::now();
             other.send(&ClientMsg::Ping(1)).await.unwrap();
-            assert_eq!(next_msg(&mut other).await, ServerMsg::Pong(1));
+            assert_eq!(other.next_msg().await, ServerMsg::Pong(1));
             slowest = slowest.max(asked.elapsed());
 
             other.send(&ClientMsg::Stats { req: 2 }).await.unwrap();
-            let ServerMsg::Stats { stats, .. } = next_msg(&mut other).await else {
+            let ServerMsg::Stats { stats, .. } = other.next_msg().await else {
                 panic!("expected the statistics");
             };
             // Either its rows are being skipped and counted, or it has
@@ -121,7 +100,7 @@ async fn an_engine_is_remembered_when_first_met() {
     let Endpoint::Quic(addr) = &engine.endpoint else {
         unreachable!()
     };
-    let known = std::fs::read_to_string(&engine.net.known_engines).unwrap();
+    let known = std::fs::read_to_string(engine.net.known_engines.as_deref().unwrap()).unwrap();
     assert_eq!(known, format!("{addr} {}\n", key.to_text()));
 }
 
@@ -133,9 +112,18 @@ async fn an_engine_with_another_key_than_last_time_is_refused() {
     };
     // As if another engine had been met at this address before.
     let before: PublicKey = Identity::generate().public_key();
-    std::fs::create_dir_all(engine.net.known_engines.parent().unwrap()).unwrap();
+    std::fs::create_dir_all(
+        engine
+            .net
+            .known_engines
+            .as_deref()
+            .unwrap()
+            .parent()
+            .unwrap(),
+    )
+    .unwrap();
     std::fs::write(
-        &engine.net.known_engines,
+        engine.net.known_engines.as_deref().unwrap(),
         format!("{addr} {}\n", before.to_text()),
     )
     .unwrap();
@@ -157,7 +145,7 @@ async fn an_engine_with_another_key_than_last_time_is_refused() {
     );
     assert!(text.contains("known_engines"), "{text}");
     // Nothing was changed by the attempt.
-    let known = std::fs::read_to_string(&engine.net.known_engines).unwrap();
+    let known = std::fs::read_to_string(engine.net.known_engines.as_deref().unwrap()).unwrap();
     assert_eq!(known, format!("{addr} {}\n", before.to_text()));
 }
 
@@ -167,7 +155,7 @@ async fn a_local_engine_has_no_key_and_needs_none() {
     let (client, _) = engine.connect("local").await;
     assert_eq!(client.engine_key(), None);
     assert!(client.link_stats().is_none());
-    assert!(!engine.net.identity.exists());
+    assert!(!engine.net.identity.as_deref().unwrap().exists());
 }
 
 /// A QUIC engine on a port of the test's choosing, that can be stopped.
@@ -217,11 +205,7 @@ fn free_port() -> std::net::SocketAddr {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_client_keeps_trying_and_comes_back_when_the_engine_does() {
     let dir = tempfile::tempdir().unwrap();
-    let net = hugin_client::NetConfig {
-        identity: dir.path().join("identity.key"),
-        known_engines: dir.path().join("known_engines"),
-        accept_new: true,
-    };
+    let net = test_engine::net_config(dir.path());
     let addr = free_port();
     let engine_key = dir.path().join("engine.key");
     let mut reconnect =
@@ -255,10 +239,11 @@ async fn a_client_keeps_trying_and_comes_back_when_the_engine_does() {
     // The same engine, back at its address: the client is let in again.
     let identity = Identity::load_or_create(&engine_key).unwrap();
     let engine = Stoppable::start(addr, &identity).await;
-    let (mut client, _) = reconnect.connect(|_, _| {}).await.unwrap();
+    let (client, _) = reconnect.connect(|_, _| {}).await.unwrap();
     assert!(!client.met_now());
+    let mut client = TestClient(client);
     client.send(&ClientMsg::Ping(5)).await.unwrap();
-    assert_eq!(next_msg(&mut client).await, ServerMsg::Pong(5));
+    assert_eq!(client.next_msg().await, ServerMsg::Pong(5));
     engine.stop().await;
 
     // Another engine in its place: trying again cannot help, and it stops.
@@ -313,7 +298,7 @@ async fn an_engine_asked_for_by_name_must_keep_its_key_wherever_it_is() {
         .await
         .unwrap();
     assert!(met.met_now());
-    let known = std::fs::read_to_string(&first.net.known_engines).unwrap();
+    let known = std::fs::read_to_string(first.net.known_engines.as_deref().unwrap()).unwrap();
     assert!(known.starts_with("name:shack ed25519 "), "{known}");
 
     // Another engine that takes the name, at an address never seen.
@@ -352,7 +337,7 @@ async fn an_engine_not_met_before_is_not_trusted_unasked() {
         "{said}"
     );
     assert!(
-        !careful.known_engines.exists(),
+        !careful.known_engines.as_deref().unwrap().exists(),
         "remembered without being told to"
     );
     // Asked again, it answers the same: nothing was decided.

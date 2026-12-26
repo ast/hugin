@@ -5,7 +5,7 @@ use serde::{Serialize, de::DeserializeOwned};
 const TAG_CONTROL: u8 = 0;
 const TAG_MEDIA: u8 = 1;
 
-/// One length-delimited unit on the wire.
+/// One unit on the wire: length-delimited on a stream, alone in a datagram.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Frame {
     /// A `postcard`-encoded control message.
@@ -57,11 +57,9 @@ impl Frame {
         body.freeze()
     }
 
-    pub fn from_datagram(datagram: Bytes) -> Result<Frame, ProtoError> {
-        Frame::from_body(datagram)
-    }
-
-    pub(crate) fn from_body(mut body: Bytes) -> Result<Frame, ProtoError> {
+    /// A frame from its body: all of a datagram, or what the length on a
+    /// stream delimits.
+    pub fn from_body(mut body: Bytes) -> Result<Frame, ProtoError> {
         if body.is_empty() {
             return Err(ProtoError::EmptyFrame);
         }

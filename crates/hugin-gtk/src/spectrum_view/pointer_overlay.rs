@@ -1,6 +1,6 @@
 //! What follows the pointer over the display: a line at its frequency,
-//! the frequency, the level there and the band in words, and what is known of the station
-//! whose name it is on. One of the layers described in `paint`, and the
+//! the frequency, the level there and the band in words, and what is
+//! known of the station whose name it is on. One of the layers described in `paint`, and the
 //! only one recorded again when the pointer moves.
 
 use super::annotations::Placed;

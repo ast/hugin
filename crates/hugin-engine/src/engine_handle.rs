@@ -1,7 +1,7 @@
 use crate::controller_msg::ControllerMsg;
 use crate::{AudioPacket, EngineGone, Joined};
 use crossbeam_channel::Sender;
-use hugin_proto::{Access, ClientMsg, Command, ServerMsg};
+use hugin_proto::{Access, Command, ServerMsg};
 use hugin_types::{ChannelId, ClientId};
 use std::sync::Arc;
 use tokio::sync::{broadcast, mpsc, oneshot};
@@ -37,9 +37,18 @@ impl EngineHandle {
         joined.await.map_err(|_| EngineGone)
     }
 
-    pub fn client_msg(&self, client: ClientId, msg: ClientMsg) -> Result<(), EngineGone> {
+    /// Passes on a client's command. The answer comes to the client's
+    /// `direct` queue.
+    pub(crate) fn cmd(&self, client: ClientId, req: u32, cmd: Command) -> Result<(), EngineGone> {
         self.tx
-            .send(ControllerMsg::Client { client, msg })
+            .send(ControllerMsg::Cmd { client, req, cmd })
+            .map_err(|_| EngineGone)
+    }
+
+    /// Asks for the statistics on a client's behalf, answered likewise.
+    pub(crate) fn stats(&self, client: ClientId, req: u32) -> Result<(), EngineGone> {
+        self.tx
+            .send(ControllerMsg::Stats { client, req })
             .map_err(|_| EngineGone)
     }
 
@@ -59,7 +68,7 @@ impl EngineHandle {
 
     /// A channel's audio as 20 ms packets, or `None` if there is no such
     /// channel. The receiver ends when the channel is removed.
-    pub async fn audio(
+    pub(crate) async fn audio(
         &self,
         channel: ChannelId,
     ) -> Result<Option<broadcast::Receiver<Arc<AudioPacket>>>, EngineGone> {

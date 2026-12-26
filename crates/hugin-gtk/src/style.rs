@@ -4,11 +4,8 @@ use crate::theme::{CAUTION, FOCUS, GOOD, OVERLAY_BG, WARNING};
 use gtk::gdk;
 use gtk::prelude::*;
 
-/// The conditions are shown as instruments are: a value has its place and
-/// does not move, what it is stands small above it, and colour is kept
-/// for what it means: green for go, amber for caution, red for a
-/// warning, and dim for what is not there. The colours are the theme's,
-/// under names the rules below use.
+/// The colours are the theme's, under the names defined at the top
+/// (`css`).
 const CSS: &str = r#"
 .tile {
     background: alpha(currentColor, 0.06);

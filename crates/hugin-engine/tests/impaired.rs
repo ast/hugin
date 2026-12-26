@@ -10,7 +10,7 @@ use hugin_net::testing::{Impairment, Relay};
 use hugin_proto::{
     AudioCodec, ChannelConfig, ClientMsg, Command, Endpoint, MediaKind, ServerMsg, StreamSpec,
 };
-use hugin_types::{ChannelId, DeviceArgs};
+use hugin_types::ChannelId;
 use std::time::{Duration, Instant};
 use test_engine::{TestEngine, Transport};
 
@@ -25,18 +25,12 @@ struct Impaired {
 impl Impaired {
     async fn start(impairment: Impairment) -> Impaired {
         let engine = TestEngine::start(Transport::Quic, vec![Box::new(SimDriver)]);
-        let handle = engine.engine.handle();
+        engine.start_sim().await;
         let config = ChannelConfig {
             freq_hz: 7_180_000.0,
             demod: "hugin.demod.am".into(),
         };
-        for cmd in [
-            Command::OpenDevice(DeviceArgs::new("sim")),
-            Command::StartStream,
-            Command::CreateChannel(config),
-        ] {
-            handle.command(cmd).await.unwrap().unwrap();
-        }
+        engine.command(Command::CreateChannel(config)).await;
         // Looked up over a good link.
         let (_, welcome) = engine.connect("setup").await;
         let channel = welcome.snapshot.channels[0].id;
@@ -70,18 +64,8 @@ impl Impaired {
     /// The names of the clients the engine has, asked over a good link.
     async fn clients(&self) -> Vec<String> {
         let (mut observer, _) = self.engine.connect("observer").await;
-        observer.send(&ClientMsg::Stats { req: 1 }).await.unwrap();
-        loop {
-            if let Some(ServerEvent::Msg(ServerMsg::Stats { stats, .. })) =
-                observer.recv().await.unwrap()
-            {
-                return stats
-                    .clients
-                    .into_iter()
-                    .map(|client| client.name)
-                    .collect();
-            }
-        }
+        let stats = observer.stats().await;
+        stats.clients.into_iter().map(|c| c.name).collect()
     }
 }
 

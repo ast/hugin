@@ -1,3 +1,4 @@
+use crate::sun::DARK_DEG;
 use crate::{Rating, SpaceWeather, Sun};
 use hugin_bandplan::UtcTime;
 use hugin_types::Location;
@@ -13,6 +14,10 @@ const HALF_HOP_DEG: f64 = 12.0;
 
 /// The share of the highest usable frequency that is reliably usable.
 const RELIABLE: f64 = 0.85;
+
+/// Below this share of the lowest usable frequency a band is closed;
+/// between the two it is fair.
+const ABSORBED: f64 = 0.8;
 
 /// A rough guess at what the ionosphere over a place does to shortwave at
 /// a moment.
@@ -45,7 +50,8 @@ impl Estimate {
         // hours ago as much as that of now.
         let lit_at = |hours_ago: i64| {
             let sun = Sun::at(halfway, now.plus(-hours_ago * 3600));
-            let risen = ((sun.elevation_deg + 6.0) / 18.0).clamp(0.0, 1.0);
+            // Lit little by little, from the end of twilight to 12° up.
+            let risen = ((sun.elevation_deg - DARK_DEG) / 18.0).clamp(0.0, 1.0);
             risen * risen * (3.0 - 2.0 * risen) * (0.75 + 0.25 * sun.strength())
         };
         let lit = 0.5 * lit_at(0) + 0.3 * lit_at(2) + 0.2 * lit_at(4);
@@ -75,7 +81,7 @@ impl Estimate {
 
     /// How a frequency is likely to carry over long distances.
     pub fn rate(&self, freq_hz: f64) -> Rating {
-        if freq_hz > self.muf_hz || freq_hz < self.luf_hz * 0.8 {
+        if freq_hz > self.muf_hz || freq_hz < self.luf_hz * ABSORBED {
             Rating::Closed
         } else if freq_hz > self.muf_hz * RELIABLE || freq_hz < self.luf_hz {
             Rating::Fair

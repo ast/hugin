@@ -1,28 +1,14 @@
-//! Handshake, shared control and late-joiner behaviour over a real Unix socket.
+//! Handshake, shared control and late-joiner behaviour.
 
 #[path = "support/test_engine.rs"]
 mod test_engine;
 
-use hugin_client::{Client, ServerEvent};
 use hugin_engine::bind_unix;
 use hugin_proto::{ClientMsg, Command, EngineState, ServerMsg, SpectrumConfig, StateChange};
-use std::time::Duration;
 use test_engine::{TestEngine, Transport, both};
 
 fn start_engine(transport: Transport) -> TestEngine {
     TestEngine::start(transport, Vec::new())
-}
-
-async fn next_msg(client: &mut Client) -> ServerMsg {
-    let event = tokio::time::timeout(Duration::from_secs(5), client.recv())
-        .await
-        .expect("timed out waiting for the engine")
-        .expect("protocol error")
-        .expect("engine closed the connection");
-    match event {
-        ServerEvent::Msg(msg) => msg,
-        ServerEvent::Media(..) => panic!("unexpected media frame"),
-    }
 }
 
 #[tokio::test]
@@ -46,7 +32,7 @@ async fn ping_is_echoed() {
         let engine = start_engine(transport);
         let (mut client, _) = engine.connect("pinger").await;
         client.send(&ClientMsg::Ping(0xDEAD_BEEF)).await.unwrap();
-        assert_eq!(next_msg(&mut client).await, ServerMsg::Pong(0xDEAD_BEEF));
+        assert_eq!(client.next_msg().await, ServerMsg::Pong(0xDEAD_BEEF));
     })
     .await;
 }
@@ -76,10 +62,10 @@ async fn state_change_reaches_every_client_and_late_joiners() {
         };
 
         // The other client sees the change, attributed to the client that made it.
-        assert_eq!(next_msg(&mut b).await, expected);
+        assert_eq!(b.next_msg().await, expected);
 
         // The originator gets both the result and the change, in either order.
-        let mut from_a = vec![next_msg(&mut a).await, next_msg(&mut a).await];
+        let mut from_a = vec![a.next_msg().await, a.next_msg().await];
         let result = ServerMsg::CmdResult {
             req: 7,
             result: Ok(()),
@@ -112,7 +98,7 @@ async fn invalid_command_is_refused_without_changing_state() {
         })
         .await
         .unwrap();
-        match next_msg(&mut a).await {
+        match a.next_msg().await {
             ServerMsg::CmdResult {
                 req: 1,
                 result: Err(reason),

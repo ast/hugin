@@ -7,7 +7,8 @@ use hugin_types::DeviceArgs;
 /// optional:
 ///
 /// - `serial`: serial number in hexadecimal, to pick one of several devices
-/// - `rate`: sample rate in Hz (default 2500000)
+/// - `rate`: sample rate in Hz (default 2500000, or the lowest the device
+///   has if it lacks that)
 /// - `center`: centre frequency in Hz (default 132.1 MHz, which is 7.1 MHz
 ///   behind a converter with a 125 MHz oscillator)
 #[derive(Debug, Clone, Default)]

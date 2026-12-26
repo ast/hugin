@@ -110,7 +110,7 @@ where
         }
 
         // Keep the `taps - 1` samples before the next output's newest sample.
-        // `step` is below two and `taps` at least two, so this never reaches
+        // `step` is at most two and `taps` at least two, so this never reaches
         // past the end.
         let consumed = self.index + 1 - taps;
         self.scratch.drain(..consumed);
@@ -129,7 +129,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testutil::{tone_amplitude, tones};
+    use hugin_testsig::{tone_amplitude, tones};
     use num_complex::Complex32;
 
     const IN_RATE: f64 = 19_531.25;

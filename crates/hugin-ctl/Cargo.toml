@@ -14,6 +14,7 @@ hugin-net.workspace = true
 hugin-proto.workspace = true
 hugin-types.workspace = true
 anyhow.workspace = true
+bytes.workspace = true
 clap.workspace = true
 serde_json.workspace = true
 tokio.workspace = true

@@ -15,7 +15,7 @@ mod stream_time;
 
 pub use device_args::DeviceArgs;
 pub use filter_preset::FilterPreset;
-pub use ids::{ChannelId, ClientId, PluginInstId, RecordingId};
+pub use ids::{ChannelId, ClientId};
 pub use location::Location;
 pub use param_desc::ParamDesc;
 pub use param_flags::ParamFlags;

@@ -51,11 +51,6 @@ pub fn on_air(freq_hz: f64, now: UtcTime) -> Option<(&'static str, &'static str)
     Some(BEACONS[index as usize])
 }
 
-/// Seconds until the next beacon takes over.
-pub fn until_next(now: UtcTime) -> i64 {
-    SLOT_S - now.0.rem_euclid(SLOT_S)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -76,7 +71,5 @@ mod tests {
         assert_eq!(call(14_100_000.0, 180), "4U1UN");
         assert_eq!(call(14_100_000.0, 170), "YV5B");
         assert!(on_air(14_101_000.0, hour).is_none());
-        assert_eq!(until_next(hour.plus(3)), 7);
-        assert_eq!(until_next(hour), 10);
     }
 }

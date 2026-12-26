@@ -23,8 +23,8 @@ use tokio::sync::mpsc;
 /// Most spectrum frames per second asked of the engine.
 const MAX_FPS: u8 = 25;
 
-/// Looks at the sound card (`Session::check_audio`) for which a dropout
-/// stays in the status line.
+/// Checks of the sound card (`Session::check_audio`, one a second) that
+/// a dropout stays in the status line.
 const DROPOUTS_SHOWN_FOR: u32 = 10;
 
 /// The demodulator used when nothing else was asked for.
@@ -48,8 +48,8 @@ pub struct Session {
     mode: RefCell<Option<String>>,
     spectrum_subscribed: Cell<bool>,
     next_req: Cell<u32>,
-    /// A problem that stops the program from working; shown until it is
-    /// restarted.
+    /// Why the program cannot work as it is; cleared when another engine
+    /// is asked for.
     fault: RefCell<String>,
     /// Why the engine is being waited for; empty when it is there.
     waiting: RefCell<String>,
@@ -114,11 +114,10 @@ impl Session {
         req
     }
 
-    /// Makes a change in the mirror of the engine's state at once and
-    /// sends the command that makes it in the engine. What is shown must
-    /// never lag behind what the user just did, or the lag is taken for
-    /// the state to show; a held key steps on from here. Should the engine
-    /// refuse, the change is undone.
+    /// Makes a change in the mirror of the engine's state at once (see
+    /// `Edit` for why) and sends the command that makes it in the engine.
+    /// A held key steps on from here. Should the engine refuse, the
+    /// change is undone.
     fn edit(&self, edit: Edit, cmd: Command) {
         let undo = {
             let mut state = self.state.borrow_mut();
@@ -536,11 +535,17 @@ impl Session {
 
     /// Takes in the engine's greeting. `mode` and `tune` are what the
     /// command line asked for: a demodulator by name and a frequency in Hz.
+    /// Returns the frequency, for the window to tune to as it tunes to any.
     ///
     /// When the engine comes back after having been lost, the window goes
     /// on with the channel and the mode it had; the command line is not
     /// carried out a second time.
-    pub fn connected(&self, welcome: Welcome, mode: Option<&str>, tune: Option<f64>) {
+    pub fn connected(
+        &self,
+        welcome: Welcome,
+        mode: Option<&str>,
+        tune: Option<f64>,
+    ) -> Option<f64> {
         let returning = self.met.replace(true);
         self.waiting.borrow_mut().clear();
         self.listen_only
@@ -558,27 +563,21 @@ impl Session {
                     self.reconcile_selection();
                 }
             }
-            return;
+            return None;
         }
 
-        let chosen = {
-            let demods = self.demods.borrow();
-            let wanted = mode.unwrap_or(DEFAULT_MODE);
-            demods
-                .iter()
-                .find(|demod| demod.name.eq_ignore_ascii_case(wanted))
-                .or(demods.first())
-                .map(|demod| demod.id.clone())
-        };
+        let chosen = self
+            .resolve_mode(mode.unwrap_or(DEFAULT_MODE))
+            .or_else(|| self.demods.borrow().first().map(|demod| demod.id.clone()));
         *self.mode.borrow_mut() = chosen.clone();
 
         self.reconcile_selection();
-        if let Some(freq) = tune {
-            if let (Some(id), Some(demod), Some(_)) = (self.selected.get(), chosen, mode) {
-                self.send(Command::SetChannelDemod(id, demod));
-            }
-            self.tune(freq);
+        if tune.is_some()
+            && let (Some(id), Some(demod), Some(_)) = (self.selected.get(), chosen, mode)
+        {
+            self.send(Command::SetChannelDemod(id, demod));
         }
+        tune
     }
 
     /// Takes in a message from the engine. Returns whether it changed how

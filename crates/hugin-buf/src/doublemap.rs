@@ -88,7 +88,6 @@ impl<T: Pod> Doublemap<T> {
             .checked_mul(size_of_t)
             .ok_or(DoublemapError::Overflow)?;
 
-        // Round up to page boundary
         let aligned = capacity_bytes
             .div_ceil(page_size)
             .checked_mul(page_size)
@@ -100,7 +99,6 @@ impl<T: Pod> Doublemap<T> {
         let half = NonZeroUsize::new(aligned).ok_or(DoublemapError::Overflow)?;
         let file_len = i64::try_from(aligned).map_err(|_| DoublemapError::Overflow)?;
 
-        // Create anonymous file and size it
         let fd = memfd_create(c"doublemap", MFdFlags::MFD_CLOEXEC)?;
         ftruncate(&fd, file_len)?;
 
@@ -142,20 +140,6 @@ impl<T: Pod> Doublemap<T> {
     /// not the capacity.
     pub fn capacity(&self) -> usize {
         self.capacity
-    }
-
-    /// Pointer to `2 * capacity()` readable elements, the second half
-    /// mirroring the first.
-    #[inline(always)]
-    pub fn as_ptr(&self) -> *const T {
-        self.ptr.as_ptr()
-    }
-
-    /// Pointer to `2 * capacity()` writable elements, the second half
-    /// mirroring the first.
-    #[inline(always)]
-    pub fn as_mut_ptr(&mut self) -> *mut T {
-        self.ptr.as_ptr()
     }
 
     /// `len` consecutive elements starting at `start`, wrapping around the

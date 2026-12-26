@@ -2,7 +2,7 @@
 //!
 //! The receiver backend fills pooled blocks through an `EngineSink`, which
 //! stamps each one as an `IqFrame` and hands it to the `FanOut`. Every
-//! consumer (spectrum, recorder, each channel) holds a `Tap`: a bounded queue
+//! consumer (the spectrum, each channel) holds a `Tap`: a bounded queue
 //! of reference-counted frames. Samples are copied once, into the pool, and
 //! never again.
 

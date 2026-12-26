@@ -1,6 +1,6 @@
 use crate::{ClientError, NetConfig, ServerEvent};
 use hugin_net::{
-    ClientConn, HANDSHAKE_TIMEOUT, Identity, Known, KnownEngines, LinkStats, PublicKey, Trust,
+    ClientConn, HANDSHAKE_TIMEOUT, Identity, KnownEngines, LinkStats, PublicKey, Trust,
 };
 use hugin_proto::{ClientMsg, Endpoint, Frame, Hello, ServerHello, Welcome};
 use tokio::net::UnixStream;
@@ -14,16 +14,6 @@ pub struct Client {
 }
 
 impl Client {
-    /// Connects, performs the handshake and returns the engine's `Welcome`
-    /// (client id and state snapshot). An engine on another machine is met
-    /// with the user's own key and list of known engines.
-    pub async fn connect(
-        endpoint: &Endpoint,
-        name: &str,
-    ) -> Result<(Client, Welcome), ClientError> {
-        Self::connect_with(endpoint, name, &NetConfig::for_user()).await
-    }
-
     /// Connects to an engine given by address or by name; one given by
     /// name is looked for on the local network for up to `within`.
     pub async fn connect_to(
@@ -87,15 +77,19 @@ impl Client {
                 let stream =
                     UnixStream::connect(path)
                         .await
-                        .map_err(|source| ClientError::Connect {
+                        .map_err(|reason| ClientError::Connect {
                             endpoint: endpoint.to_string(),
-                            source,
+                            reason,
                         })?;
                 (ClientConn::over_stream(stream).await?, None, false)
             }
             Endpoint::Quic(addr) => {
-                let identity = Identity::load_or_create(&config.identity)?;
-                let mut known = KnownEngines::load(&config.known_engines)?;
+                let no_home = hugin_net::NetError::NoHome;
+                let identity = config.identity.as_deref();
+                let identity = Identity::load_or_create(identity.ok_or(no_home("a key"))?)?;
+                let known_engines = config.known_engines.as_deref();
+                let known_engines = known_engines.ok_or(no_home("the engines met"))?;
+                let mut known = KnownEngines::load(known_engines)?;
                 let (label, called) = known_as.unwrap_or_else(|| (addr.clone(), addr.clone()));
                 let trust = match known.pinned(&label) {
                     Some(key) => Trust::Pinned(key),
@@ -109,18 +103,18 @@ impl Client {
                                 engine: called.clone(),
                                 pinned: expected,
                                 found,
-                                known_engines: config.known_engines.clone(),
+                                known_engines: known_engines.to_path_buf(),
                             }
                         }
                         other => other.into(),
                     })?;
-                let met_now = known.check(&label, &key) == Known::New;
+                let met_now = known.pinned(&label).is_none();
                 if met_now && !config.accept_new {
                     return Err(ClientError::UnknownEngine(Box::new(crate::UnknownEngine {
                         called,
                         label,
                         key,
-                        known_engines: config.known_engines.clone(),
+                        known_engines: known_engines.to_path_buf(),
                     })));
                 }
                 if met_now {

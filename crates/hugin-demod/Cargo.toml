@@ -10,5 +10,8 @@ hugin-plugin-api.workspace = true
 hugin-types.workspace = true
 num-complex.workspace = true
 
+[dev-dependencies]
+hugin-testsig.workspace = true
+
 [lints]
 workspace = true

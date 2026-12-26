@@ -16,8 +16,7 @@ pub struct AudioTimeline {
 }
 
 impl AudioTimeline {
-    /// Every packet is 20 ms.
-    const PACKET_US: i64 = 20_000;
+    const PACKET_US: i64 = hugin_proto::AUDIO_PACKET_US as i64;
 
     /// A hole of up to this many packets is filled in by the decoder.
     /// A longer one is silence that no guess improves on: the stream is

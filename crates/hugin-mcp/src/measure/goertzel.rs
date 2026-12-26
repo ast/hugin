@@ -23,11 +23,6 @@ pub fn tone_amplitude(audio: &[f32], rate: f64, freq: f64) -> f64 {
     sides * (re * re + im * im).sqrt() / window_sum
 }
 
-/// The same in dB, where 0 dB is a full-scale cosine.
-pub fn tone_level_db(audio: &[f32], rate: f64, freq: f64) -> f64 {
-    to_db(tone_amplitude(audio, rate, freq))
-}
-
 /// An amplitude in dB, with a floor far below anything 16 bits can hold.
 pub fn to_db(amplitude: f64) -> f64 {
     20.0 * amplitude.max(1e-12).log10()
@@ -46,16 +41,16 @@ mod tests {
     #[test]
     fn a_tone_is_measured_at_its_level() {
         let audio = tone(1000.0, 0.25, 48_000);
-        assert!((tone_level_db(&audio, 48_000.0, 1000.0) - to_db(0.25)).abs() < 0.01);
+        assert!((to_db(tone_amplitude(&audio, 48_000.0, 1000.0)) - to_db(0.25)).abs() < 0.01);
         // And not where it is not.
-        assert!(tone_level_db(&audio, 48_000.0, 1500.0) < -100.0);
-        assert!(tone_level_db(&audio, 48_000.0, 0.0) < -100.0);
+        assert!(to_db(tone_amplitude(&audio, 48_000.0, 1500.0)) < -100.0);
+        assert!(to_db(tone_amplitude(&audio, 48_000.0, 0.0)) < -100.0);
     }
 
     #[test]
     fn a_frequency_that_does_not_fit_the_length_is_still_measured() {
         let audio = tone(701.37, 0.1, 9600);
-        assert!((tone_level_db(&audio, 48_000.0, 701.37) + 20.0).abs() < 0.05);
+        assert!((to_db(tone_amplitude(&audio, 48_000.0, 701.37)) + 20.0).abs() < 0.05);
     }
 
     #[test]

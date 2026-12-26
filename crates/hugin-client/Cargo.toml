@@ -16,10 +16,8 @@ hugin-types.workspace = true
 hugin-net.workspace = true
 bytes.workspace = true
 fastrand.workspace = true
-futures-util.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
-tokio-util.workspace = true
 cpal = { workspace = true, optional = true }
 mdns-sd = { workspace = true, optional = true }
 opus = { workspace = true, optional = true }

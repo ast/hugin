@@ -25,11 +25,6 @@ impl Reconnect {
         }
     }
 
-    /// The engine that is connected to.
-    pub fn engine(&self) -> &EngineRef {
-        &self.engine
-    }
-
     /// Changes which engine the next attempt is made at.
     pub fn set_engine(&mut self, engine: EngineRef) {
         self.engine = engine;

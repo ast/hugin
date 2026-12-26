@@ -10,28 +10,7 @@ use hugin_proto::{
     StreamSpec,
 };
 use hugin_types::DeviceArgs;
-use std::time::Duration;
 use test_engine::{TestEngine, Transport};
-
-async fn next(client: &mut Client) -> ServerEvent {
-    tokio::time::timeout(Duration::from_secs(10), client.recv())
-        .await
-        .expect("timed out waiting for the engine")
-        .expect("protocol error")
-        .expect("engine closed the connection")
-}
-
-/// The engine's answer to a command.
-async fn answer(client: &mut Client, req: u32, cmd: Command) -> Result<(), String> {
-    client.send(&ClientMsg::Cmd { req, cmd }).await.unwrap();
-    loop {
-        if let ServerEvent::Msg(ServerMsg::CmdResult { req: got, result }) = next(client).await
-            && got == req
-        {
-            return result;
-        }
-    }
-}
 
 async fn refused(engine: &TestEngine) -> String {
     match Client::connect_with(&engine.endpoint, "test", &engine.net).await {
@@ -56,7 +35,10 @@ async fn a_listed_key_is_let_in() {
     engine.authorize(&["me"]);
     let (mut client, welcome) = engine.connect("test").await;
     assert_eq!(welcome.access, Access::Control);
-    let opened = answer(&mut client, 1, Command::OpenDevice(DeviceArgs::new("sim"))).await;
+    let opened = client
+        .command(Command::OpenDevice(DeviceArgs::new("sim")))
+        .await
+        .0;
     assert_eq!(opened, Ok(()));
 }
 
@@ -64,17 +46,12 @@ async fn a_listed_key_is_let_in() {
 async fn a_key_that_may_only_listen_cannot_command() {
     let engine = TestEngine::start_listed(vec![Box::new(SimDriver)]);
     // Something to listen to, set up by the machine's own.
-    let handle = engine.engine.handle();
-    for cmd in [
-        Command::OpenDevice(DeviceArgs::new("sim")),
-        Command::StartStream,
-        Command::CreateChannel(ChannelConfig {
-            freq_hz: 7_100_000.0,
-            demod: "hugin.demod.usb".into(),
-        }),
-    ] {
-        handle.command(cmd).await.unwrap().unwrap();
-    }
+    engine.start_sim().await;
+    let config = ChannelConfig {
+        freq_hz: 7_100_000.0,
+        demod: "hugin.demod.usb".into(),
+    };
+    engine.command(Command::CreateChannel(config)).await;
 
     engine.authorize(&["guest listen"]);
     let (mut client, welcome) = engine.connect("guest").await;
@@ -82,12 +59,12 @@ async fn a_key_that_may_only_listen_cannot_command() {
     let channel = welcome.snapshot.channels[0].id;
 
     // Every command is answered, and none is carried out.
-    for req in 0..100 {
-        let result = answer(&mut client, req, Command::SetCenter(14_100_000.0)).await;
+    for _ in 0..100 {
+        let result = client.command(Command::SetCenter(14_100_000.0)).await.0;
         let reason = result.expect_err("a listener's command was carried out");
         assert!(reason.contains("listen"), "{reason}");
     }
-    let closed = answer(&mut client, 100, Command::RemoveChannel(channel)).await;
+    let closed = client.command(Command::RemoveChannel(channel)).await.0;
     assert!(closed.is_err());
 
     // What it may: ask how the engine is doing, and listen.
@@ -104,7 +81,7 @@ async fn a_key_that_may_only_listen_cannot_command() {
         .unwrap();
     let (mut stats, mut audio) = (false, 0);
     while !stats || audio < 5 {
-        match next(&mut client).await {
+        match client.next().await {
             ServerEvent::Msg(ServerMsg::Stats { req: 7, .. }) => stats = true,
             ServerEvent::Msg(ServerMsg::State { change, .. }) => {
                 assert!(
@@ -140,6 +117,9 @@ async fn the_socket_on_this_machine_has_full_control() {
     let engine = TestEngine::start(Transport::Unix, vec![Box::new(SimDriver)]);
     let (mut client, welcome) = engine.connect("local").await;
     assert_eq!(welcome.access, Access::Control);
-    let opened = answer(&mut client, 1, Command::OpenDevice(DeviceArgs::new("sim"))).await;
+    let opened = client
+        .command(Command::OpenDevice(DeviceArgs::new("sim")))
+        .await
+        .0;
     assert_eq!(opened, Ok(()));
 }

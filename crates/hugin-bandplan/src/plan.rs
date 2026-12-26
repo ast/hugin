@@ -18,10 +18,14 @@ pub struct Plan {
 }
 
 impl Plan {
-    /// A plan of the given files, later ones laid over earlier ones.
+    /// A plan of the given files, later ones laid over earlier ones:
+    /// where two say something of the same frequency, the later file's
+    /// word comes first.
     pub fn from_files(files: impl IntoIterator<Item = PlanFile>) -> Self {
         let mut plan = Plan::default();
-        for file in files {
+        let files: Vec<PlanFile> = files.into_iter().collect();
+        // Both sorts below keep the order of equals.
+        for file in files.into_iter().rev() {
             let file = file.sound();
             plan.bands.extend(file.bands);
             plan.stations.extend(file.stations);
@@ -47,10 +51,13 @@ impl Plan {
         now: UtcTime,
     ) -> (Self, Vec<String>) {
         let mut problems = Vec::new();
-        let mut texts: BTreeMap<String, String> = BUILTIN
+        let mut builtin: BTreeMap<String, String> = BUILTIN
             .iter()
             .map(|(name, text)| (name.to_string(), text.to_string()))
             .collect();
+        // The user's own files, laid over the built-in ones whatever
+        // their names.
+        let mut added = BTreeMap::new();
 
         let user_dir = config_dir.join(USER_DIR);
         match std::fs::read_dir(&user_dir) {
@@ -62,9 +69,12 @@ impl Plan {
                     }
                     let name = entry.file_name().to_string_lossy().into_owned();
                     match std::fs::read_to_string(&path) {
-                        Ok(text) => {
-                            texts.insert(name, text);
-                        }
+                        Ok(text) => match builtin.get_mut(&name) {
+                            Some(replaced) => *replaced = text,
+                            None => {
+                                added.insert(name, text);
+                            }
+                        },
                         Err(err) => problems.push(format!("{}: {err}", path.display())),
                     }
                 }
@@ -74,7 +84,7 @@ impl Plan {
         }
 
         let mut files = Vec::new();
-        for (name, text) in &texts {
+        for (name, text) in builtin.iter().chain(&added) {
             match PlanFile::parse(text) {
                 Ok(file) => {
                     problems.extend(
@@ -540,5 +550,20 @@ mod tests {
         assert_eq!(plan.bands().len(), 1);
         assert!(plan.bands()[0].segments.is_empty());
         assert!(plan.stations().is_empty());
+    }
+    #[test]
+    fn a_later_file_has_the_word_where_two_name_a_frequency() {
+        let station = |name: &str| {
+            file(&format!(
+                "[[station]]\nfreq = 9_500_000\nname = \"{name}\"\n"
+            ))
+        };
+        let plan = Plan::from_files([station("Fetched"), station("Built in"), station("Mine")]);
+        assert_eq!(
+            plan.station_near(9_500_000.0, 100.0, NOW)
+                .map(|s| s.name.as_str()),
+            Some("Mine")
+        );
+        assert_eq!(plan.stations().len(), 3);
     }
 }

@@ -20,9 +20,8 @@
 //! shader settings; nothing uses a vertex buffer, and no name is looked
 //! up while drawing.
 //!
-//! What is drawn over this — scales, band plan, pointer — is not here:
-//! those are GTK render nodes, recorded only when they change (see
-//! `scales`, `band_overlay` and `pointer_overlay`).
+//! What is drawn over this is not here: those are GTK render nodes,
+//! recorded only when they change (see `paint`).
 
 mod frame;
 mod history;

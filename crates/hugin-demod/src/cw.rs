@@ -1,8 +1,7 @@
+use crate::channel_filter::ChannelFilter;
 use crate::setting::{Setting, preset};
 use crate::shape::Shape;
-use crate::{FILTER_ATTENUATION_DB, FILTER_FADE_S};
-use hugin_dsp::design::kaiser::kaiser_bandpass;
-use hugin_dsp::{ComplexFir, Mixer, Stage};
+use hugin_dsp::{Mixer, Stage};
 use hugin_plugin_api::{DemodInfo, Demodulator, PluginError};
 use hugin_types::{FilterPreset, ParamDesc, ParamRole, ParamValue};
 use num_complex::Complex32;
@@ -12,7 +11,6 @@ const RATE: u32 = 12_000;
 /// A bandwidth narrower than this gives a rounded passband, which rings
 /// less on keying.
 const TRANSITION_HZ: [f64; 3] = [50.0, 100.0, 200.0];
-const FADE: usize = (RATE as f64 * FILTER_FADE_S) as usize;
 const BANDWIDTH: Setting = Setting {
     id: "bandwidth",
     label: "Bandwidth",
@@ -38,11 +36,9 @@ const PITCH: Setting = Setting {
 pub struct Cw {
     bandwidth: f64,
     pitch: f64,
-    shape: Shape,
-    filter: ComplexFir,
+    filter: ChannelFilter,
     /// Moves the filtered carrier from 0 Hz up to the pitch.
     bfo: Mixer,
-    filtered: Vec<Complex32>,
     shifted: Vec<Complex32>,
 }
 
@@ -57,26 +53,16 @@ impl Cw {
         Cw {
             bandwidth: BANDWIDTH.default,
             pitch: PITCH.default,
-            shape: Shape::default(),
-            filter: ComplexFir::new(Self::taps(BANDWIDTH.default, Shape::default())),
+            filter: ChannelFilter::new(RATE, TRANSITION_HZ, around(BANDWIDTH.default)),
             bfo: Mixer::new(PITCH.default, RATE as f64),
-            filtered: Vec::new(),
             shifted: Vec::new(),
         }
     }
+}
 
-    /// The filter for these settings. Its length, and with it its delay,
-    /// depends on the shape alone.
-    fn taps(bandwidth: f64, shape: Shape) -> Vec<Complex32> {
-        let half = bandwidth / 2.0;
-        kaiser_bandpass(
-            RATE as f64,
-            -half,
-            half,
-            shape.pick(TRANSITION_HZ),
-            FILTER_ATTENUATION_DB,
-        )
-    }
+/// The edges of a passband this wide about the carrier.
+fn around(bandwidth: f64) -> (f64, f64) {
+    (-bandwidth / 2.0, bandwidth / 2.0)
 }
 
 impl Default for Cw {
@@ -93,7 +79,7 @@ impl Demodulator for Cw {
     fn params(&self) -> Vec<(ParamDesc, ParamValue)> {
         vec![
             BANDWIDTH.describe(self.bandwidth),
-            self.shape.describe(),
+            self.filter.describe_shape(),
             PITCH.describe(self.pitch),
         ]
     }
@@ -114,14 +100,10 @@ impl Demodulator for Cw {
     fn set_param(&mut self, id: &str, value: &ParamValue) -> Result<ParamValue, PluginError> {
         if id == BANDWIDTH.id {
             self.bandwidth = BANDWIDTH.accept(value)?;
-            self.filter
-                .set_taps(Self::taps(self.bandwidth, self.shape), FADE);
+            self.filter.set_edges_hz(around(self.bandwidth));
             Ok(ParamValue::Float(self.bandwidth))
         } else if id == Shape::ID {
-            self.shape = Shape::accept(value)?;
-            self.filter
-                .set_taps(Self::taps(self.bandwidth, self.shape), FADE);
-            Ok(self.shape.param_value())
+            self.filter.set_shape(value)
         } else if id == PITCH.id {
             self.pitch = PITCH.accept(value)?;
             self.bfo.set_shift(self.pitch, RATE as f64);
@@ -132,24 +114,21 @@ impl Demodulator for Cw {
     }
 
     fn passband(&self) -> (f32, f32) {
-        let half = (self.bandwidth / 2.0) as f32;
-        (-half, half)
+        let (lo, hi) = self.filter.edges_hz();
+        (lo as f32, hi as f32)
     }
 
     fn process(&mut self, iq: &[Complex32], audio: &mut Vec<f32>) {
-        self.filtered.clear();
-        self.filter.process(iq, &mut self.filtered);
         self.shifted.clear();
-        self.bfo.process(&self.filtered, &mut self.shifted);
+        self.bfo.process(self.filter.process(iq), &mut self.shifted);
         audio.extend(self.shifted.iter().map(|z| z.re));
     }
 
     fn level(&self) -> Option<f32> {
-        crate::mean_power(&self.filtered)
+        self.filter.level()
     }
 
     fn reset(&mut self) {
-        self.filtered.clear();
         self.filter.reset();
         self.bfo.reset();
     }
@@ -164,7 +143,7 @@ impl Demodulator for Cw {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testutil::{level_db, tones};
+    use hugin_testsig::{level_db, tones};
 
     #[test]
     fn presets_fit_the_settings() {

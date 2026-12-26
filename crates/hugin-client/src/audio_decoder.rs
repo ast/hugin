@@ -1,4 +1,4 @@
-use hugin_proto::AudioCodec;
+use hugin_proto::{AUDIO_PACKET_SAMPLES, AUDIO_SAMPLE_RATE, AudioCodec};
 
 /// Turns the payload of audio frames back into samples.
 pub enum AudioDecoder {
@@ -7,16 +7,13 @@ pub enum AudioDecoder {
 }
 
 impl AudioDecoder {
-    /// Samples per second of everything the engine sends.
-    pub const SAMPLE_RATE: u32 = crate::pcm::SAMPLE_RATE;
-
     /// Longest Opus frame: 120 ms.
     const MAX_FRAME: usize = 5760;
 
     pub fn new(codec: AudioCodec) -> Result<AudioDecoder, String> {
         match codec {
             AudioCodec::Pcm16 => Ok(AudioDecoder::Pcm16),
-            AudioCodec::Opus { .. } => opus::Decoder::new(Self::SAMPLE_RATE, opus::Channels::Mono)
+            AudioCodec::Opus { .. } => opus::Decoder::new(AUDIO_SAMPLE_RATE, opus::Channels::Mono)
                 .map(AudioDecoder::Opus)
                 .map_err(|err| format!("could not create an Opus decoder: {err}")),
         }
@@ -31,11 +28,6 @@ impl AudioDecoder {
             let _ = decoder.reset_state();
         }
     }
-
-    /// Appends the decoded samples of one frame to `out`. A frame that
-    /// cannot be decoded adds nothing.
-    /// One packet's worth of samples: 20 ms.
-    const PACKET: usize = Self::SAMPLE_RATE as usize / 50;
 
     /// Appends 20 ms in place of a packet that did not come: for Opus
     /// what the decoder expects from what went before, for PCM silence.
@@ -52,15 +44,17 @@ impl AudioDecoder {
 
     fn fill_in(&mut self, packet: &[u8], fec: bool, out: &mut Vec<f32>) {
         let start = out.len();
-        out.resize(start + Self::PACKET, 0.0);
+        out.resize(start + AUDIO_PACKET_SAMPLES, 0.0);
         if let AudioDecoder::Opus(decoder) = self {
             let made = decoder.decode_float(packet, &mut out[start..], fec);
-            if made.ok() != Some(Self::PACKET) {
+            if made.ok() != Some(AUDIO_PACKET_SAMPLES) {
                 out[start..].fill(0.0);
             }
         }
     }
 
+    /// Appends the decoded samples of one frame to `out`. A frame that
+    /// cannot be decoded adds nothing.
     pub fn decode(&mut self, payload: &[u8], out: &mut Vec<f32>) {
         match self {
             AudioDecoder::Pcm16 => crate::pcm::decode_pcm16(payload, out),
@@ -88,7 +82,7 @@ mod tests {
 
     fn encoder() -> opus::Encoder {
         opus::Encoder::new(
-            AudioDecoder::SAMPLE_RATE,
+            AUDIO_SAMPLE_RATE,
             opus::Channels::Mono,
             opus::Application::Audio,
         )
