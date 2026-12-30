@@ -40,6 +40,7 @@ mod spectrum_source;
 mod state_change;
 mod stream_spec;
 mod stream_stats;
+mod stream_status;
 mod sub_info;
 mod traces;
 mod welcome;
@@ -75,6 +76,7 @@ pub use spectrum_source::SpectrumSource;
 pub use state_change::StateChange;
 pub use stream_spec::StreamSpec;
 pub use stream_stats::StreamStats;
+pub use stream_status::StreamStatus;
 pub use sub_info::SubInfo;
 pub use traces::Traces;
 pub use welcome::Welcome;
@@ -85,7 +87,7 @@ pub use worker_stats::WorkerStats;
 pub const MAGIC: [u8; 4] = *b"HUGN";
 
 /// Both sides must use exactly the same version.
-pub const PROTO_VERSION: u16 = 12;
+pub const PROTO_VERSION: u16 = 13;
 
 /// The UDP port an engine listens on when none is given.
 pub const DEFAULT_PORT: u16 = 7373;

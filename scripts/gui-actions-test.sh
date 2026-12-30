@@ -96,7 +96,7 @@ act channel-param-step "('high_cut', 4)"
 act channel-param "('low_cut', '100')"
                                     expect "channel-param"       "passband +100..+2300"
 
-streaming() { ctl hello | grep -c "streaming: true" || true; }
+streaming() { ctl hello | grep -c "stream: Streaming" || true; }
 act stream
 [ "$(streaming)" = 0 ] && echo "ok    stream switched off" || { echo "FAIL  stream still on"; failed=1; }
 act stream

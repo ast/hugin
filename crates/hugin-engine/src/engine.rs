@@ -1,5 +1,5 @@
-use crate::EngineHandle;
 use crate::controller::Controller;
+use crate::{EngineConfig, EngineHandle};
 use hugin_device::Driver;
 use hugin_plugin_api::Registry;
 use std::thread::{self, JoinHandle};
@@ -15,10 +15,19 @@ impl Engine {
     /// `drivers` are the receiver backends clients can open devices with;
     /// `plugins` holds the demodulators channels can use.
     pub fn start(drivers: Vec<Box<dyn Driver>>, plugins: Registry) -> Engine {
+        Self::start_with(drivers, plugins, EngineConfig::default())
+    }
+
+    /// As `start`, behaving as `config` says.
+    pub fn start_with(
+        drivers: Vec<Box<dyn Driver>>,
+        plugins: Registry,
+        config: EngineConfig,
+    ) -> Engine {
         let (tx, rx) = crossbeam_channel::unbounded();
         let thread = thread::Builder::new()
             .name("hugin-controller".into())
-            .spawn(move || Controller::new(rx, drivers, plugins).run())
+            .spawn(move || Controller::new(rx, drivers, plugins, config).run())
             .expect("failed to spawn the controller thread");
         Engine {
             handle: EngineHandle::new(tx),

@@ -1,4 +1,4 @@
-use crate::{AudioPacket, Joined};
+use crate::{AudioPacket, Joined, SpectrumRow};
 use hugin_proto::{Access, Command, ServerMsg};
 use hugin_types::{ChannelId, ClientId};
 use std::sync::Arc;
@@ -36,6 +36,10 @@ pub(crate) enum ControllerMsg {
     Audio {
         channel: ChannelId,
         reply: oneshot::Sender<Option<broadcast::Receiver<Arc<AudioPacket>>>>,
+    },
+    /// Asks for the spectrum's rows, at full resolution.
+    Rows {
+        reply: oneshot::Sender<broadcast::Receiver<Arc<SpectrumRow>>>,
     },
     Shutdown,
 }

@@ -6,6 +6,7 @@ pub enum ChannelStatus {
     Active,
     /// The channel frequency is outside the device's current passband.
     OutOfBand,
-    /// No device is streaming.
+    /// No device is streaming: none is open, or it is stopped or in
+    /// standby.
     Idle,
 }

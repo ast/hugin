@@ -3,6 +3,7 @@
 mod announcement;
 mod door;
 mod listeners;
+mod standby;
 
 use announcement::Announcement;
 use anyhow::{Context, Result, anyhow};
@@ -10,11 +11,12 @@ use clap::Parser;
 use door::Door;
 use hugin_dev_sim::SimDriver;
 use hugin_device::Driver;
-use hugin_engine::Engine;
+use hugin_engine::{Engine, EngineConfig};
 use hugin_net::Identity;
 use hugin_proto::{Command, Endpoint};
 use hugin_types::{DeviceArgs, Location};
 use listeners::Listeners;
+use standby::Standby;
 use std::path::PathBuf;
 use std::time::Duration;
 use tokio::signal::unix::{SignalKind, signal};
@@ -64,6 +66,14 @@ struct Args {
     /// whether it is day there and which bands are likely open.
     #[arg(long, value_name = "PLACE", allow_hyphen_values = true)]
     location: Option<Location>,
+
+    /// How many seconds a started receiver may stream without anybody
+    /// taking its spectrum or a channel's audio before it is put in
+    /// standby, to be started again when somebody does; "never" keeps
+    /// it streaming. A client that is connected but takes neither does
+    /// not count.
+    #[arg(long, value_name = "SECONDS", default_value = "30")]
+    standby: Standby,
 }
 
 /// The receiver backends built into this daemon.
@@ -104,7 +114,10 @@ async fn run(args: Args) -> Result<()> {
     } else {
         args.listen
     };
-    let engine = Engine::start(drivers(), hugin_plugins::registry());
+    let config = EngineConfig {
+        standby_after: args.standby.0,
+    };
+    let engine = Engine::start_with(drivers(), hugin_plugins::registry(), config);
     let door = Door {
         allow_anyone: args.allow_anyone,
         authorized_keys: args.authorized_keys,

@@ -7,7 +7,7 @@ mod test_engine;
 use hugin_client::ServerEvent;
 use hugin_proto::{
     ClientMsg, Command, DeviceState, MediaHeader, ServerMsg, SpectrumFrame, SpectrumSource,
-    StateChange, StreamSpec, SubInfo, Traces,
+    StateChange, StreamSpec, StreamStatus, SubInfo, Traces,
 };
 use hugin_types::DeviceArgs;
 use std::time::Duration;
@@ -109,14 +109,20 @@ async fn device_lifecycle_is_broadcast() {
         let opened = next_device_state(&mut watcher).await.expect("a device");
         assert_eq!(opened.driver, "sim");
         assert_eq!(
-            (opened.center_hz, opened.sample_rate, opened.streaming),
-            (CENTER, RATE, false)
+            (opened.center_hz, opened.sample_rate, opened.stream),
+            (CENTER, RATE, StreamStatus::Stopped)
         );
         assert!(opened.sample_rates.contains(&192_000.0));
         assert_eq!(opened.params[0].0.id, "noise");
 
         controller.command(Command::StartStream).await.0.unwrap();
-        assert!(next_device_state(&mut watcher).await.unwrap().streaming);
+        assert!(
+            next_device_state(&mut watcher)
+                .await
+                .unwrap()
+                .stream
+                .is_streaming()
+        );
 
         // The device reports the frequency it actually tuned to.
         controller
@@ -136,7 +142,10 @@ async fn device_lifecycle_is_broadcast() {
             .0
             .unwrap();
         let retimed = next_device_state(&mut watcher).await.unwrap();
-        assert_eq!((retimed.sample_rate, retimed.streaming), (192_000.0, true));
+        assert_eq!(
+            (retimed.sample_rate, retimed.stream),
+            (192_000.0, StreamStatus::Streaming)
+        );
         // A rate it does not have is refused with the stream left alone: the
         // next thing the watcher hears of is the stop.
         assert!(
@@ -149,7 +158,10 @@ async fn device_lifecycle_is_broadcast() {
 
         controller.command(Command::StopStream).await.0.unwrap();
         let stopped = next_device_state(&mut watcher).await.unwrap();
-        assert_eq!((stopped.sample_rate, stopped.streaming), (192_000.0, false));
+        assert_eq!(
+            (stopped.sample_rate, stopped.stream),
+            (192_000.0, StreamStatus::Stopped)
+        );
 
         controller.command(Command::CloseDevice).await.0.unwrap();
         assert_eq!(next_device_state(&mut watcher).await, None);
@@ -420,7 +432,7 @@ async fn a_bounded_source_ends_the_stream() {
                     change: StateChange::Device(Some(device)),
                     ..
                 }) => {
-                    if device.streaming {
+                    if device.stream.is_streaming() {
                         saw_start = true;
                     } else if saw_start {
                         // The engine stopped the stream by itself.

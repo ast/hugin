@@ -1,3 +1,4 @@
+use crate::StreamStatus;
 use hugin_types::{ParamDesc, ParamValue};
 use serde::{Deserialize, Serialize};
 
@@ -9,7 +10,8 @@ pub struct DeviceState {
     pub serial: Option<String>,
     pub center_hz: f64,
     pub sample_rate: f64,
-    pub streaming: bool,
+    /// Whether it delivers samples, rests or is stopped.
+    pub stream: StreamStatus,
     /// Tunable ranges in Hz.
     pub freq_ranges: Vec<(f64, f64)>,
     /// Supported sample rates in Hz.

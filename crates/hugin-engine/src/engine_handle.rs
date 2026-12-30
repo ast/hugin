@@ -1,5 +1,5 @@
 use crate::controller_msg::ControllerMsg;
-use crate::{AudioPacket, EngineGone, Joined};
+use crate::{AudioPacket, EngineGone, Joined, SpectrumRow};
 use crossbeam_channel::Sender;
 use hugin_proto::{Access, Command, ServerMsg};
 use hugin_types::{ChannelId, ClientId};
@@ -67,14 +67,27 @@ impl EngineHandle {
     }
 
     /// A channel's audio as 20 ms packets, or `None` if there is no such
-    /// channel. The receiver ends when the channel is removed.
-    pub(crate) async fn audio(
+    /// channel. The receiver ends when the channel is removed. Holding
+    /// it is listening: the channel works, and the receiver streams, for
+    /// those who do.
+    pub async fn audio(
         &self,
         channel: ChannelId,
     ) -> Result<Option<broadcast::Receiver<Arc<AudioPacket>>>, EngineGone> {
         let (reply, receiver) = oneshot::channel();
         self.tx
             .send(ControllerMsg::Audio { channel, reply })
+            .map_err(|_| EngineGone)?;
+        receiver.await.map_err(|_| EngineGone)
+    }
+
+    /// The spectrum's rows at full resolution, for as long as a receiver
+    /// streams. Asked for only by who takes them: the engine works out
+    /// rows, and keeps its receiver streaming, for those who hold this.
+    pub(crate) async fn rows(&self) -> Result<broadcast::Receiver<Arc<SpectrumRow>>, EngineGone> {
+        let (reply, receiver) = oneshot::channel();
+        self.tx
+            .send(ControllerMsg::Rows { reply })
             .map_err(|_| EngineGone)?;
         receiver.await.map_err(|_| EngineGone)
     }

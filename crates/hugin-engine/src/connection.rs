@@ -78,7 +78,6 @@ async fn serve(
         client,
     };
     let mut events = joined.events;
-    let mut rows = joined.rows;
     let counters = joined.counters;
     let mut subs = Subscriptions::default();
 
@@ -138,7 +137,7 @@ async fn serve(
                     }
                 }
             }
-            row = rows.recv() => match row {
+            row = subs.next_row() => match row {
                 Ok(row) => subs.on_row(&row, &lanes, &counters)?,
                 Err(RecvError::Lagged(missed)) => subs.on_rows_lost(missed, &lanes, &counters)?,
                 Err(RecvError::Closed) => return Err(EngineGone.into()),

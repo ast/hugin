@@ -7,7 +7,7 @@ use hugin_device::{Capabilities, DeviceError, DeviceInfo, Driver, IqSink, Receiv
 use hugin_engine::Engine;
 use hugin_plugin_api::{DemodInfo, Demodulator, PluginError, Registry};
 use hugin_proto::{ChannelConfig, ChannelStatus, Command, EngineState};
-use hugin_types::{DeviceArgs, ParamDesc, ParamValue};
+use hugin_types::{ChannelId, DeviceArgs, ParamDesc, ParamValue};
 use num_complex::Complex32;
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
@@ -99,13 +99,20 @@ async fn a_receiver_that_goes_silent_is_stopped() {
     let open = Command::OpenDevice(DeviceArgs::new("silent"));
     handle.command(open).await.unwrap().unwrap();
     handle.command(Command::StartStream).await.unwrap().unwrap();
-    assert!(snapshot(&engine).await.device.unwrap().streaming);
+    assert!(
+        snapshot(&engine)
+            .await
+            .device
+            .unwrap()
+            .stream
+            .is_streaming()
+    );
 
     let started = Instant::now();
     loop {
         // The receiver stays open; only its stream is given up.
         let device = snapshot(&engine).await.device.unwrap();
-        if !device.streaming {
+        if !device.stream.is_streaming() {
             break;
         }
         assert!(
@@ -169,13 +176,15 @@ async fn a_channel_whose_thread_failed_is_shown_as_not_running() {
     };
     let create = Command::CreateChannel(config);
     handle.command(create).await.unwrap().unwrap();
+    // A channel works only while somebody listens to it.
+    let _listener = handle.audio(ChannelId(1)).await.unwrap().unwrap();
 
     let started = Instant::now();
     loop {
         let state = snapshot(&engine).await;
         if state.channels[0].status == ChannelStatus::Idle {
             // The rest of the engine carries on.
-            assert!(state.device.unwrap().streaming);
+            assert!(state.device.unwrap().stream.is_streaming());
             break;
         }
         assert!(

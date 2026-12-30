@@ -72,8 +72,9 @@ pub async fn print(engine: &mut Engine, args: SpectrumArgs) -> Result<()> {
         .device
         .as_ref()
         .context("no device is open")?;
-    if !device.streaming {
-        bail!("the device is not streaming; run `hugin-ctl start` first");
+    // One in standby starts when its spectrum is asked for.
+    if !device.stream.is_wanted() {
+        bail!("the device is stopped; run `hugin-ctl start` first");
     }
     let f_lo = args
         .lo

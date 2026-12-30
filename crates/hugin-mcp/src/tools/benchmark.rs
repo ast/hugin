@@ -1,12 +1,15 @@
 use super::channel;
 use crate::context::Context;
 use crate::json::rounded;
-use hugin_proto::{Command, EngineStats, StreamStats};
+use hugin_proto::{
+    AudioCodec, Command, EngineState, EngineStats, SpectrumSource, StreamSpec, StreamStats, Traces,
+};
 use hugin_types::DeviceArgs;
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
+use tokio::task::JoinHandle;
 
 pub const DESCRIPTION: &str = "Measures how fast an engine can process: runs the simulated \
 receiver flat out instead of in real time, with a number of channels, and reports how many \
@@ -15,7 +18,9 @@ of one core it would need with the signal coming in real time. That share is the
 compare between builds and machines. The speed is set by the slowest thread in the chain, and \
 that is often the simulator making the samples rather than the DSP. Takes over the engine's receiver for the run, so it refuses unless \
 no receiver or the simulator is open; afterwards the simulator is opened again at the rate and centre it had, or \
-the receiver closed. Channels that exist take part; those added for the run are removed.";
+the receiver closed. Channels that exist take part; those added for the run are removed. \
+The run takes the spectrum and every channel's audio itself, as a viewer and a listener to each \
+would: an engine makes nothing that nobody takes.";
 
 /// How often the engine is asked how far it has got.
 const POLL: Duration = Duration::from_millis(50);
@@ -118,7 +123,7 @@ pub async fn run(context: &Context, args: Args) -> Result<Value, String> {
                 .with("rate", format!("{}", device.sample_rate))
                 .with("center", format!("{}", device.center_hz));
             let opened = link.command(Command::OpenDevice(again)).await;
-            match (opened, device.streaming) {
+            match (opened, device.stream.is_wanted()) {
                 (Ok(()), true) => link.command(Command::StartStream).await,
                 (result, _) => result,
             }
@@ -155,10 +160,57 @@ async fn measure(
         added.push(channel::add(link, wanted.freq_hz, &wanted.demod).await?.id);
     }
 
-    let mut report = run_to_the_end(context, link).await?;
+    // An engine makes nothing that nobody takes, so what is to be
+    // measured is taken: the spectrum, and every channel's audio.
     let (state, _) = link.state().await?;
+    let _takers = Takers::of(link, &state).await?;
+
+    let mut report = run_to_the_end(context, link).await?;
     report["channels"] = json!(state.channels.len());
     Ok(report)
+}
+
+/// Tasks that take the spectrum and every channel's audio and let them
+/// go, as a viewer and a listener per channel would. Dropped, they stop.
+struct Takers(Vec<JoinHandle<()>>);
+
+impl Takers {
+    async fn of(link: &crate::link::Link, state: &EngineState) -> Result<Takers, String> {
+        let device = state.device.as_ref().ok_or("no receiver is open")?;
+        let half = device.sample_rate / 2.0;
+        let mut specs = vec![StreamSpec::Spectrum {
+            source: SpectrumSource::Wideband,
+            f_lo: device.center_hz - half,
+            f_hi: device.center_hz + half,
+            bins: 1024,
+            max_fps: 25,
+            traces: Traces {
+                max: true,
+                avg: true,
+                min: false,
+            },
+        }];
+        specs.extend(state.channels.iter().map(|channel| StreamSpec::Audio {
+            channel: channel.id,
+            codec: AudioCodec::Pcm16,
+        }));
+        let mut takers = Takers(Vec::new());
+        for spec in specs {
+            let mut subscription = link.subscribe(spec).await?;
+            takers.0.push(tokio::spawn(async move {
+                while subscription.next().await.is_some() {}
+            }));
+        }
+        Ok(takers)
+    }
+}
+
+impl Drop for Takers {
+    fn drop(&mut self) {
+        for taker in &self.0 {
+            taker.abort();
+        }
+    }
 }
 
 async fn run_to_the_end(context: &Context, link: &crate::link::Link) -> Result<Value, String> {

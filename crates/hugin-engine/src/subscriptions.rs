@@ -6,7 +6,9 @@ use crate::{ClientCounters, ConnError, EngineGone, EngineHandle, SpectrumRow};
 use hugin_net::Lanes;
 use hugin_proto::{ServerMsg, StreamSpec, SubInfo};
 use std::collections::HashMap;
+use std::future;
 use std::sync::Arc;
+use tokio::sync::broadcast::{self, error::RecvError};
 use tokio::sync::mpsc::error::TrySendError;
 
 /// Subscriptions one client may hold.
@@ -16,11 +18,36 @@ const MAX_SUBSCRIPTIONS: usize = 32;
 #[derive(Default)]
 pub(crate) struct Subscriptions {
     subs: HashMap<u32, Sub>,
+    /// The engine's spectrum rows, held only while one of the
+    /// subscriptions is to the spectrum: the engine works out no rows
+    /// that nobody takes.
+    rows: Option<broadcast::Receiver<Arc<SpectrumRow>>>,
 }
 
 impl Subscriptions {
     pub(crate) fn remove(&mut self, sub: u32) {
         self.subs.remove(&sub);
+        self.let_rows_go();
+    }
+
+    /// The next row of the engine's spectrum. Never comes while no
+    /// subscription is to the spectrum.
+    pub(crate) async fn next_row(&mut self) -> Result<Arc<SpectrumRow>, RecvError> {
+        match &mut self.rows {
+            Some(rows) => rows.recv().await,
+            None => future::pending().await,
+        }
+    }
+
+    /// Stops taking rows if no subscription is to the spectrum any more.
+    fn let_rows_go(&mut self) {
+        if !self
+            .subs
+            .values()
+            .any(|sub| matches!(sub, Sub::Spectrum(_)))
+        {
+            self.rows = None;
+        }
     }
 
     /// Creates a subscription, or replaces the one of this id. One that
@@ -49,10 +76,16 @@ impl Subscriptions {
                 }
             },
         };
-        Ok(made.map(|(new, info)| {
-            self.subs.insert(sub, new);
-            info
-        }))
+        let (new, info) = match made {
+            Ok(made) => made,
+            Err(reason) => return Ok(Err(reason)),
+        };
+        if matches!(new, Sub::Spectrum(_)) && self.rows.is_none() {
+            self.rows = Some(engine.rows().await?);
+        }
+        self.subs.insert(sub, new);
+        self.let_rows_go();
+        Ok(Ok(info))
     }
 
     /// Reduces a row of the engine's spectrum for every subscription to

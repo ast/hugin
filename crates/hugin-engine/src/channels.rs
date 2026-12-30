@@ -60,6 +60,13 @@ impl Channels {
         Some(entry.audio.subscribe())
     }
 
+    /// Whether anybody takes the audio of any channel.
+    pub(crate) fn listened_to(&self) -> bool {
+        self.entries
+            .iter()
+            .any(|entry| entry.audio.receiver_count() > 0)
+    }
+
     /// Starts every channel that a stream just begun can carry.
     pub(crate) fn start_workers(&mut self, stream: &RunningStream) {
         for entry in &mut self.entries {

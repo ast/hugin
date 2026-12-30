@@ -155,6 +155,12 @@ fn run(
 
         let dur_us = (*hop as f64 * 1e6 / rate) as u32;
         windower.push(frame.samples(), |start, samples| {
+            // Nobody is watching: the window is kept filled, so that the
+            // first row asked for is a whole one, but nothing is worked out.
+            if rows.receiver_count() == 0 {
+                discontinuity = true;
+                return;
+            }
             // With every buffer still in the hands of slow clients, the row
             // is skipped rather than waited for.
             let Some(mut power) = pool.try_get() else {

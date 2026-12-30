@@ -31,10 +31,15 @@ impl ChannelWorker {
         let thread = thread::Builder::new()
             .name("hugin-channel".into())
             .spawn(move || {
+                let listeners = audio.clone();
                 let mut chain = ChannelChain::new(freq_hz, demod, channel_rate, audio);
                 loop {
                     select! {
                         recv(tap.receiver()) -> frame => match frame {
+                            // Nobody is listening: the frame is let go. The
+                            // chain sees the gap when somebody does, and
+                            // starts afresh.
+                            Ok(_) if listeners.receiver_count() == 0 => {}
                             Ok(frame) => {
                                 let _work = worker_meter.work();
                                 chain.on_frame(&frame);

@@ -45,7 +45,7 @@ impl Bench {
         self.call("device", json!({ "action": "open", "device": "sim" }))
             .await;
         let started = self.call("device", json!({ "action": "start" })).await;
-        assert_eq!(started["device"]["streaming"], true);
+        assert_eq!(started["device"]["stream"], "streaming");
     }
 }
 
@@ -175,7 +175,7 @@ async fn the_spectrum_shows_the_simulated_band() {
     let bench = bench();
     // Without a stream there is nothing to measure.
     let idle = bench.toolbox.call("measure_spectrum", json!({})).await;
-    assert!(idle.unwrap_err().contains("no receiver is streaming"));
+    assert!(idle.unwrap_err().contains("no receiver is started"));
 
     bench.start().await;
     let measured = bench
@@ -342,9 +342,11 @@ async fn the_engine_itself_is_measured() {
         .map(|t| t["name"].as_str().unwrap())
         .collect();
     assert_eq!(names, ["spectrum", "channel 1"]);
+    // Nobody takes the spectrum or the channel's audio, so their threads
+    // have next to nothing to do.
     for thread in threads {
         let load = thread["cpu_percent"].as_f64().unwrap();
-        assert!(load > 0.0 && load < 100.0, "{thread}");
+        assert!((0.0..50.0).contains(&load), "{thread}");
     }
 
     // What changes while watching is reported.
@@ -407,7 +409,7 @@ async fn a_benchmark_runs_flat_out_and_puts_things_back() {
     let state = bench.call("state", json!({})).await;
     assert_eq!(state["device"]["sample_rate"], 192_000.0);
     assert_eq!(state["device"]["center_hz"], 7_150_000.0);
-    assert_eq!(state["device"]["streaming"], true);
+    assert_eq!(state["device"]["stream"], "streaming");
     assert_eq!(state["channels"], json!([]));
 }
 
@@ -441,7 +443,7 @@ async fn a_benchmark_cut_short_by_the_server_closing_puts_things_back() {
     let state = bench.call("state", json!({})).await;
     assert_eq!(state["device"]["sample_rate"], 192_000.0);
     assert_eq!(state["device"]["center_hz"], 7_150_000.0);
-    assert_eq!(state["device"]["streaming"], true);
+    assert_eq!(state["device"]["stream"], "streaming");
     assert_eq!(state["channels"], json!([]));
 }
 

@@ -4,10 +4,10 @@
 mod test_engine;
 
 use hugin_proto::{
-    ChannelConfig, ClientMsg, Command, ServerMsg, SpectrumConfig, SpectrumSource, StreamSpec,
-    Traces,
+    AudioCodec, ChannelConfig, ClientMsg, Command, ServerMsg, SpectrumConfig, SpectrumSource,
+    StreamSpec, Traces,
 };
-use hugin_types::DeviceArgs;
+use hugin_types::{ChannelId, DeviceArgs};
 use std::time::Duration;
 use test_engine::{TestEngine, both};
 
@@ -30,6 +30,43 @@ async fn a_running_stream_is_counted() {
             demod: "hugin.demod.am".into(),
         };
         client.ok(Command::CreateChannel(config)).await;
+
+        // Nobody takes the spectrum or the channel's audio yet: the
+        // channel does nothing, the spectrum only keeps its window filled.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let unused = client.stats().await.stream.unwrap();
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let still_unused = client.stats().await.stream.unwrap();
+        let busy = |name: &str| {
+            let of = |stats: &hugin_proto::StreamStats| {
+                let worker = stats.workers.iter().find(|w| w.name == name);
+                worker.unwrap().busy_ns
+            };
+            of(&still_unused) - of(&unused)
+        };
+        assert_eq!(busy("channel 1"), 0);
+        assert!(busy("spectrum") < 50_000_000, "{} ns", busy("spectrum"));
+
+        let spectrum = StreamSpec::Spectrum {
+            source: SpectrumSource::Wideband,
+            f_lo: 6_800_000.0,
+            f_hi: 7_400_000.0,
+            bins: 512,
+            max_fps: 20,
+            traces: Traces {
+                max: true,
+                avg: false,
+                min: false,
+            },
+        };
+        let audio = StreamSpec::Audio {
+            channel: ChannelId(1),
+            codec: AudioCodec::Pcm16,
+        };
+        for (sub, spec) in [(1, spectrum), (2, audio)] {
+            let msg = ClientMsg::Subscribe { sub, spec };
+            client.send(&msg).await.unwrap();
+        }
 
         tokio::time::sleep(Duration::from_millis(300)).await;
         let first = client.stats().await;

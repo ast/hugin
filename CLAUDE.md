@@ -419,6 +419,18 @@ More crates are added per milestone (further hardware backends, decoders).
   frame (`MediaHeader::level`, 0.75 dB steps). The client shows it as
   dBFS (`LevelMeter`), never as S-units: nothing is calibrated.
   `hugin-ctl listen` prints it.
+- Nothing is made that nobody takes. Use is read from the broadcast
+  senders (`receiver_count`), with no bookkeeping: the spectrum thread
+  does no FFT while no connection holds the rows (a connection holds them
+  only while it has a spectrum subscription, `Subscriptions`), and a
+  channel thread lets frames go while nobody takes its audio, starting
+  afresh when somebody does. A started receiver that goes unused
+  (`Controller::in_use`) for `EngineConfig::standby_after` (`hugind
+  --standby SECONDS|never`, 30 s) is put in standby by the watchdog and
+  started again by the next subscription (`Controller::wake`);
+  `OpenDevice::wanted` is the wish, `StreamStatus` what clients see. Being
+  connected is not use. Whatever later takes the stream by itself (a
+  recorder) must count in `in_use`.
 - Statistics are relaxed atomic counters, written by the thread they are
   about and read by the controller when a client asks (`ClientMsg::Stats`).
   Nothing waits on them, and the device thread's path gains nothing.

@@ -97,7 +97,7 @@ pub fn device(device: &DeviceState) -> Value {
         "serial": device.serial,
         "center_hz": device.center_hz,
         "sample_rate": device.sample_rate,
-        "streaming": device.streaming,
+        "stream": device.stream.to_string(),
         "sample_rates": device.sample_rates,
         "freq_ranges_hz": device.freq_ranges,
         "params": params(&device.params),

@@ -37,7 +37,7 @@ pub async fn run(context: &Context, _args: Args) -> Result<Value, String> {
                             "label": device.label,
                             "center_hz": device.center_hz,
                             "sample_rate": device.sample_rate,
-                            "streaming": device.streaming,
+                            "stream": device.stream.to_string(),
                         })
                     });
                     fields.insert("device".into(), json!(device));

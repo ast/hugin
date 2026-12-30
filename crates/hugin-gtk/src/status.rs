@@ -1,5 +1,6 @@
 use crate::format::format_hz;
 use crate::notice::NoticeText;
+use hugin_proto::StreamStatus;
 
 /// The receiver as the status line describes it.
 #[derive(Debug, Clone, PartialEq)]
@@ -7,7 +8,7 @@ pub struct ReceiverStatus {
     pub label: String,
     pub center_hz: f64,
     pub sample_rate: f64,
-    pub streaming: bool,
+    pub stream: StreamStatus,
 }
 
 /// What the status line has to tell.
@@ -78,11 +79,7 @@ impl Status {
             receiver.label,
             format_hz(receiver.center_hz, 1000.0),
             receiver.sample_rate / 1e3,
-            if receiver.streaming {
-                "streaming"
-            } else {
-                "stopped"
-            },
+            receiver.stream,
         );
         if !self.band.is_empty() {
             text.push_str(&format!("  ·  in {}", self.band));
@@ -181,7 +178,7 @@ mod tests {
                 label: "Simulator".into(),
                 center_hz: 7.1e6,
                 sample_rate: 768e3,
-                streaming: true,
+                stream: StreamStatus::Streaming,
             }),
             listen_only: true,
             ..Status::default()
@@ -196,7 +193,7 @@ mod tests {
                 label: "Simulator".into(),
                 center_hz: 7.1e6,
                 sample_rate: 768e3,
-                streaming: true,
+                stream: StreamStatus::Streaming,
             }),
             activity: "Fetching broadcast schedules…".into(),
             data_problem: "space weather not fetched: no route".into(),
@@ -225,7 +222,7 @@ mod tests {
             label: "Simulator".into(),
             center_hz: 7_100_000.0,
             sample_rate: 768_000.0,
-            streaming: true,
+            stream: StreamStatus::Streaming,
         });
         status.no_audio_output = true;
         assert_eq!(

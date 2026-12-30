@@ -11,7 +11,7 @@ seconds: the noise floor per bin, the strongest signals with frequency, level in
 level over the noise, and the level at any frequencies asked about (`at_hz`). Also how many \
 spectrum frames arrived against how many were asked for, and gaps. By default over the whole \
 band of the receiver; `f_lo`/`f_hi` zoom in, which also sharpens the frequencies reported. \
-`trace_points` adds the spectrum itself, reduced to that many points. Needs a streaming receiver.";
+`trace_points` adds the spectrum itself, reduced to that many points. Needs a started receiver; one in standby is woken.";
 
 /// Frames per second asked of the engine.
 const FPS: u8 = 20;
@@ -57,8 +57,9 @@ pub async fn run(context: &Context, args: Args) -> Result<Value, String> {
     let device = state
         .device
         .as_ref()
-        .filter(|device| device.streaming)
-        .ok_or("no receiver is streaming on this engine")?;
+        // One in standby starts when its spectrum is asked for.
+        .filter(|device| device.stream.is_wanted())
+        .ok_or("no receiver is started on this engine")?;
     let f_lo = args
         .f_lo
         .unwrap_or(device.center_hz - device.sample_rate / 2.0);

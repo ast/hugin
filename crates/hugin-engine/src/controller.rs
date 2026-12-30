@@ -2,7 +2,7 @@ use crate::channels::Channels;
 use crate::controller_msg::ControllerMsg;
 use crate::open_device::OpenDevice;
 use crate::running_stream::RunningStream;
-use crate::{ClientCounters, Joined, SpectrumRow, StateEvent};
+use crate::{ClientCounters, EngineConfig, Joined, SpectrumRow, StateEvent};
 use crossbeam_channel::{Receiver, select};
 use hugin_device::{Converted, Driver, SourceEvent};
 use hugin_plugin_api::Registry;
@@ -52,6 +52,9 @@ pub(crate) struct Controller {
     rows: broadcast::Sender<Arc<SpectrumRow>>,
     device: Option<OpenDevice>,
     channels: Channels,
+    config: EngineConfig,
+    /// Since when the watchdog has seen the running stream go unused.
+    unused_since: Option<Instant>,
 }
 
 impl Controller {
@@ -59,6 +62,7 @@ impl Controller {
         rx: Receiver<ControllerMsg>,
         drivers: Vec<Box<dyn Driver>>,
         plugins: Registry,
+        config: EngineConfig,
     ) -> Self {
         let (events, _) = broadcast::channel(EVENT_BACKLOG);
         let (rows, _) = broadcast::channel(ROW_BACKLOG);
@@ -87,6 +91,8 @@ impl Controller {
             rows,
             device: None,
             channels: Channels::default(),
+            config,
+            unused_since: None,
         }
     }
 
@@ -111,7 +117,10 @@ impl Controller {
                         .unwrap_or_else(|_| SourceEvent::DeviceGone("the stream ended".into()));
                     self.on_source_event(event);
                 }
-                recv(watchdog) -> _ => self.check_stream(),
+                recv(watchdog) -> _ => {
+                    self.check_stream();
+                    self.rest_if_unused();
+                }
             }
         }
         // Stop the receiver before the rest of the engine goes away.
@@ -144,7 +153,6 @@ impl Controller {
                     snapshot: self.state.clone(),
                     demods: self.demods.clone(),
                     events: self.events.subscribe(),
-                    rows: self.rows.subscribe(),
                 };
                 if reply.send(joined).is_ok() {
                     info!(client = %client_id, name, %access, "client joined");
@@ -185,7 +193,16 @@ impl Controller {
                 let _ = reply.send(self.apply(None, cmd));
             }
             ControllerMsg::Audio { channel, reply } => {
-                let _ = reply.send(self.channels.audio(channel));
+                let audio = self.channels.audio(channel);
+                let listens = audio.is_some();
+                if reply.send(audio).is_ok() && listens {
+                    self.wake();
+                }
+            }
+            ControllerMsg::Rows { reply } => {
+                if reply.send(self.rows.subscribe()).is_ok() {
+                    self.wake();
+                }
             }
             ControllerMsg::Shutdown => return ControlFlow::Break(()),
         }
@@ -230,6 +247,57 @@ impl Controller {
             SourceEvent::DeviceGone(reason) => warn!(reason, "the receiver stopped delivering"),
         }
         self.stop_stream();
+        if let Some(device) = self.device.as_mut() {
+            device.wanted = false;
+        }
+        self.commit_device(None);
+    }
+
+    /// Whether anybody takes what the receiver's stream is made into: the
+    /// spectrum, or a channel's audio. Being connected is not enough.
+    fn in_use(&self) -> bool {
+        self.rows.receiver_count() > 0 || self.channels.listened_to()
+    }
+
+    /// Puts a receiver that streams for nobody in standby, once that has
+    /// gone on for as long as the engine was told to allow. Asked by the
+    /// watchdog, at its own pace.
+    fn rest_if_unused(&mut self) {
+        let Some(allowed) = self.config.standby_after else {
+            return;
+        };
+        if self.stream().is_none() || self.in_use() {
+            self.unused_since = None;
+            return;
+        }
+        let since = *self.unused_since.get_or_insert_with(Instant::now);
+        if since.elapsed() < allowed {
+            return;
+        }
+        info!("nobody takes what the receiver delivers: standby");
+        self.unused_since = None;
+        self.stop_stream();
+        self.commit_device(None);
+    }
+
+    /// Starts a receiver that is in standby: somebody has come for what
+    /// it delivers. One that does not start is stopped for good, and
+    /// clients are told so.
+    fn wake(&mut self) {
+        let resting = self
+            .device
+            .as_ref()
+            .is_some_and(|device| device.wanted && device.stream.is_none());
+        if !resting {
+            return;
+        }
+        info!("somebody takes what the receiver delivers: out of standby");
+        if let Err(reason) = self.start_stream() {
+            warn!(reason, "the receiver did not start again");
+            if let Some(device) = self.device.as_mut() {
+                device.wanted = false;
+            }
+        }
         self.commit_device(None);
     }
 
@@ -245,11 +313,12 @@ impl Controller {
             }
             Command::StartStream => {
                 self.start_stream()?;
+                self.device_mut()?.wanted = true;
                 self.commit_device(origin);
                 Ok(())
             }
             Command::StopStream => {
-                self.device_mut()?;
+                self.device_mut()?.wanted = false;
                 self.stop_stream();
                 self.commit_device(origin);
                 Ok(())
@@ -375,6 +444,10 @@ impl Controller {
         } else {
             Ok(())
         };
+        if restarted.is_err() {
+            // Not standby: nothing would start it but being asked anew.
+            self.device_mut()?.wanted = false;
+        }
         // Whatever happened, clients are told how things now stand.
         self.commit_device(origin);
         set.map_err(|err| err.to_string())?;
@@ -504,6 +577,7 @@ impl Controller {
                 .map_or_else(|| args.driver.clone(), |info| info.label.clone()),
             serial: info.and_then(|info| info.serial),
             receiver,
+            wanted: false,
             stream: None,
         });
         info!(driver = args.driver, "device opened");

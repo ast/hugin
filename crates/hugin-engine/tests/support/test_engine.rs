@@ -9,12 +9,13 @@ mod test_client;
 use hugin_client::{Client, NetConfig};
 use hugin_dev_sim::SimDriver;
 use hugin_device::Driver;
-use hugin_engine::{Engine, bind_unix, serve_quic, serve_unix};
+use hugin_engine::{Engine, EngineConfig, bind_unix, serve_quic, serve_unix};
 use hugin_net::{Admission, AuthorizedKeys, Identity, PublicKey, QuicListener};
 use hugin_proto::{Command, Endpoint};
 use hugin_types::DeviceArgs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 use tempfile::TempDir;
 pub use test_client::TestClient;
 
@@ -54,9 +55,25 @@ impl TestEngine {
         Self::start_with(Transport::Quic, drivers, true)
     }
 
+    /// An engine with the simulated receiver that puts it in standby
+    /// when nobody has used it for this long, or (`None`) never.
+    pub fn resting_after(transport: Transport, standby_after: Option<Duration>) -> TestEngine {
+        let config = EngineConfig { standby_after };
+        Self::start_as(transport, vec![Box::new(SimDriver)], false, config)
+    }
+
     fn start_with(transport: Transport, drivers: Vec<Box<dyn Driver>>, listed: bool) -> TestEngine {
+        Self::start_as(transport, drivers, listed, EngineConfig::default())
+    }
+
+    fn start_as(
+        transport: Transport,
+        drivers: Vec<Box<dyn Driver>>,
+        listed: bool,
+        config: EngineConfig,
+    ) -> TestEngine {
         let dir = tempfile::tempdir().unwrap();
-        let engine = Engine::start(drivers, hugin_plugins::registry());
+        let engine = Engine::start_with(drivers, hugin_plugins::registry(), config);
         let authorized_keys = dir.path().join("authorized_keys");
         let endpoint = match transport {
             Transport::Unix => {

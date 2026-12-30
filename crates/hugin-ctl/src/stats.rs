@@ -29,7 +29,7 @@ pub async fn run(engine: &mut Engine, args: StatsArgs) -> Result<()> {
 fn print_rates(first: &EngineStats, second: &EngineStats) {
     let seconds = (second.uptime_us.saturating_sub(first.uptime_us)) as f64 * 1e-6;
     let (Some(before), Some(after)) = (&first.stream, &second.stream) else {
-        println!("no receiver is streaming");
+        println!("no receiver is streaming: none is started, or it is in standby");
         return;
     };
     if seconds <= 0.0 {

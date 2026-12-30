@@ -153,11 +153,11 @@ impl ReceiverSection {
         imp.params
             .update(device.map_or(&[][..], |device| &device.params));
         imp.known_run
-            .set(Some(device.is_some_and(|device| device.streaming)));
+            .set(Some(device.is_some_and(|device| device.stream.is_wanted())));
         imp.known_rate.set(device.map(|device| device.sample_rate));
         imp.run.set_sensitive(device.is_some());
         imp.run
-            .set_active(device.is_some_and(|device| device.streaming));
+            .set_active(device.is_some_and(|device| device.stream.is_wanted()));
 
         let rates = device.map_or(Vec::new(), |device| device.sample_rates.clone());
         if *imp.sample_rates.borrow() != rates {

@@ -340,13 +340,14 @@ impl Session {
         }
     }
 
-    /// Whether the receiver is streaming.
+    /// Whether the receiver has been asked to stream: it does, or is in
+    /// standby until its spectrum or audio is asked for.
     pub fn streaming(&self) -> bool {
         self.state
             .borrow()
             .device
             .as_ref()
-            .is_some_and(|device| device.streaming)
+            .is_some_and(|device| device.stream.is_wanted())
     }
 
     /// Sets the channel's filter as the preset with this index says.
@@ -660,7 +661,7 @@ impl Session {
                 label: device.label.clone(),
                 center_hz: device.center_hz,
                 sample_rate: device.sample_rate,
-                streaming: device.streaming,
+                stream: device.stream,
             }),
             // Known to the window, which has the band plan.
             band: String::new(),

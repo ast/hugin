@@ -1,4 +1,4 @@
-use crate::{ClientCounters, SpectrumRow, StateEvent};
+use crate::{ClientCounters, StateEvent};
 use hugin_proto::{DemodDesc, EngineState};
 use hugin_types::ClientId;
 use std::sync::Arc;
@@ -13,8 +13,6 @@ pub struct Joined {
     pub snapshot: EngineState,
     pub demods: Vec<DemodDesc>,
     pub events: broadcast::Receiver<StateEvent>,
-    /// Full-resolution spectrum rows, whenever a receiver is streaming.
-    pub rows: broadcast::Receiver<Arc<SpectrumRow>>,
     /// Where the connection counts what its client misses.
     pub counters: Arc<ClientCounters>,
 }

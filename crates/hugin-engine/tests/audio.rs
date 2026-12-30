@@ -8,7 +8,7 @@ mod test_engine;
 use hugin_client::ServerEvent;
 use hugin_proto::{
     AudioCodec, ChannelConfig, ChannelState, ChannelStatus, ClientMsg, Command, MediaHeader,
-    MediaKind, ServerMsg, StateChange, StreamSpec, SubInfo,
+    MediaKind, ServerMsg, StateChange, StreamSpec, StreamStatus, SubInfo,
 };
 use hugin_types::{ChannelId, DeviceArgs, ParamValue};
 use std::f64::consts::TAU;
@@ -493,7 +493,10 @@ async fn a_sample_rate_the_receiver_lacks_leaves_the_stream_running() {
         client.ok(Command::SetSampleRate(384_000.0)).await;
         let (_late, welcome) = engine.connect("late").await;
         let device = welcome.snapshot.device.unwrap();
-        assert_eq!((device.sample_rate, device.streaming), (384_000.0, true));
+        assert_eq!(
+            (device.sample_rate, device.stream),
+            (384_000.0, StreamStatus::Streaming)
+        );
     })
     .await;
 }

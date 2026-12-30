@@ -1,4 +1,4 @@
-# The Hugin protocol, version 12
+# The Hugin protocol, version 13
 
 How an engine (`hugind`) and its clients talk. The types are in
 `crates/hugin-proto`; how they are carried is in `crates/hugin-net`. This
@@ -144,6 +144,28 @@ a fresh snapshot.
 A client may hold 32 subscriptions. A spectrum subscription names a
 frequency range, a number of bins and which of max, average and min it
 wants; an audio subscription names a channel and a codec.
+
+## Standby
+
+The engine makes nothing that nobody takes. A spectrum row is worked out
+only while some client holds a spectrum subscription, and a channel
+demodulates only while some client holds a subscription to its audio; the
+first audio frame a listener gets has the hole flag set.
+
+A receiver that has been started says which of three things it does
+(`DeviceState.stream`, a `StreamStatus`): `Stopped`, `Streaming`, or
+`Standby`. One that streams with no subscription held by anybody, for as
+long as the engine was told to allow (`hugind --standby SECONDS`, 30 by
+default, `never` for not at all), is put in standby: its stream ends, its
+channels are `Idle`, and everybody is told by a `State`. Being connected
+is not use; holding a subscription is. Any subscription to the spectrum
+or to a channel's audio starts it again, told likewise, and what was
+subscribed to then comes. If it does not start, it is `Stopped`.
+`StopStream` ends standby too, and `StartStream` always starts the
+receiver, whoever is there.
+
+A client therefore treats `Standby` as started: it subscribes, and does
+not ask for `StartStream`.
 
 ## Identity and trust
 
